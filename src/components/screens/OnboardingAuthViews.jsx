@@ -125,20 +125,18 @@ export function LoginView() {
   const [authError, setAuthError] = useState('');
   const [authMethod, setAuthMethod] = useState(null);
 
+  const isNativeCapacitor =
+    typeof window !== 'undefined' && Boolean(window.Capacitor?.isNativePlatform?.());
   const hasNativeGooglePlugin =
-    typeof window !== 'undefined' &&
-    Boolean(window.Capacitor?.isNativePlatform?.()) &&
+    isNativeCapacitor &&
     Boolean(window.Capacitor?.Plugins?.GoogleSignIn || window.Capacitor?.Plugins?.GoogleAuth);
+  const isBrowserHttpsOrLocal =
+    typeof window !== 'undefined' &&
+    (window.location.protocol === 'https:' ||
+      window.location.hostname === 'localhost' ||
+      window.location.hostname === '127.0.0.1');
 
-  const isGoogleHostAllowed =
-    hasNativeGooglePlugin ||
-    (typeof window !== 'undefined' &&
-      [
-        'localhost',
-        '127.0.0.1',
-        'bloodlink-307c3.firebaseapp.com',
-        'bloodlink-307c3.web.app',
-      ].includes(window.location.hostname));
+  const isGoogleHostAllowed = isNativeCapacitor ? hasNativeGooglePlugin : isBrowserHttpsOrLocal;
 
   const handleLogin = async (e) => {
     e.preventDefault();
@@ -184,7 +182,9 @@ export function LoginView() {
     setAuthError('');
     if (!isGoogleHostAllowed) {
       setAuthError(
-        'Google Sign-In is blocked by mobile browser storage partitioning on LAN/tunnel links. Use Email & Password above (or open the hosted Firebase URL).'
+        isNativeCapacitor
+          ? 'Google Sign-In is disabled inside this APK WebView. Sign in with Email & Password above, or open bloodlink-pxrh.vercel.app in Chrome.'
+          : 'Google Sign-In requires an HTTPS or localhost web domain. Use Email & Password above (or open the live Vercel URL).'
       );
       return;
     }
