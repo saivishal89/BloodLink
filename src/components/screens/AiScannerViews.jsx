@@ -1,0 +1,773 @@
+import React, { useRef, useState } from 'react';
+import {
+  AlertCircle,
+  Camera,
+  CheckCircle2,
+  FileText,
+  Loader2,
+  MapPin,
+  MessageSquareText,
+  RefreshCw,
+  ShieldAlert,
+  Sparkles,
+  Upload,
+} from 'lucide-react';
+import { useBloodLink } from '../../context/BloodLinkContext';
+import { BLOOD_GROUPS, isValidBloodGroup } from '../../utils/compatibility';
+import { searchPlacesNominatim } from '../../utils/geo';
+import { parseBloodRequestText } from '../../utils/textRequestParser';
+import { StatusBadge } from '../ui/BloodLinkUi';
+
+async function tryBrowserImageOcr(file) {
+  if (
+    typeof window === 'undefined' ||
+    !('TextDetector' in window) ||
+    !file?.type?.startsWith('image/')
+  ) {
+    return '';
+  }
+  try {
+    const bitmap = await createImageBitmap(file);
+    const detector = new window.TextDetector();
+    const blocks = await detector.detect(bitmap);
+    bitmap.close?.();
+    return Array.isArray(blocks)
+      ? blocks.map((b) => String(b.rawValue || '').trim()).filter(Boolean).join('\n')
+      : '';
+  } catch {
+    return '';
+  }
+}
+
+function emptyExtractionNotice(noticeText) {
+  return {
+    patient_name: '',
+    blood_group: '',
+    units_required: 1,
+    hospital_name: '',
+    hospital_address: '',
+    city: '',
+    reason: '',
+    required_date: '',
+    required_time: '',
+    urgency: 'urgent',
+    contact_name: '',
+    contact_number: '',
+    missing_fields: [
+      'patient_name',
+      'blood_group',
+      'hospital_name',
+      'hospital_address',
+      'contact_name',
+      'contact_number',
+    ],
+    uncertain_fields: ['units_required'],
+    confidence: 0,
+    mode: 'manual_from_preview',
+    notice: noticeText,
+  };
+}
+
+export function AiScannerUploadView() {
+  const {
+    firebaseUser,
+    navigate,
+    setAiExtraction,
+    setAiSourceSample,
+    uploadedScanPreview,
+    setUploadedScanPreview,
+    showToast,
+  } = useBloodLink();
+
+  const fileRef = useRef(null);
+  const cameraRef = useRef(null);
+  const [selectedFile, setSelectedFile] = useState(null);
+  const [pastedText, setPastedText] = useState('');
+  const [dragActive, setDragActive] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
+
+  const handleFile = (file) => {
+    setErrorMsg('');
+    if (file.size > 5 * 1024 * 1024) {
+      setErrorMsg('File exceeds 5 MB limit.');
+      return;
+    }
+    setSelectedFile(file);
+    setAiSourceSample(null);
+    if (file.type.startsWith('image/')) {
+      const reader = new FileReader();
+      reader.onload = () => setUploadedScanPreview(String(reader.result || ''));
+      reader.readAsDataURL(file);
+    } else {
+      setUploadedScanPreview(null);
+    }
+  };
+
+  const callGroqEndpoint = async (payload) => {
+    const endpoint = import.meta.env?.VITE_AI_SCAN_ENDPOINT || '/api/ai/scan-request';
+    const headers = { 'Content-Type': 'application/json' };
+    if (firebaseUser?.getIdToken) {
+      const token = await firebaseUser.getIdToken();
+      if (token) headers.Authorization = `Bearer ${token}`;
+    }
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.error || `AI scan failed (${res.status}).`);
+    return json;
+  };
+
+  const fileToDataUrl = (file) =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('Unable to read uploaded file.'));
+      reader.readAsDataURL(file);
+    });
+
+  const runImageExtraction = async () => {
+    if (!selectedFile) {
+      setErrorMsg('Upload an image or document first.');
+      return;
+    }
+    setErrorMsg('');
+    navigate('ai-loading');
+
+    try {
+      if (selectedFile.type.startsWith('image/')) {
+        const dataUrl = uploadedScanPreview || (await fileToDataUrl(selectedFile));
+        const json = await callGroqEndpoint({ imageDataUrl: dataUrl });
+        setAiExtraction(json);
+        navigate('ai-review');
+        return;
+      }
+
+      const detectedText = await tryBrowserImageOcr(selectedFile);
+      if (detectedText.trim().length > 8) {
+        const parsed = parseBloodRequestText(detectedText, 'browser_ocr');
+        setAiExtraction({
+          ...parsed,
+          notice:
+            'Extracted text from document. Verify every field before sending.',
+        });
+        navigate('ai-review');
+        return;
+      }
+
+      setAiExtraction(
+        emptyExtractionNotice(
+          'PDF preview uploaded. Review your document and fill or paste the text directly — zero fields were guessed.'
+        )
+      );
+      navigate('ai-review');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to scan document.';
+      setErrorMsg(msg);
+      showToast('Scan Failed', msg, 'error');
+      navigate('ai-scanner');
+    }
+  };
+
+  const runTextExtraction = async () => {
+    if (!pastedText.trim()) {
+      setErrorMsg('Paste the WhatsApp / hospital blood request message first.');
+      return;
+    }
+    setErrorMsg('');
+    setAiSourceSample({ rawLines: pastedText.split('\n').filter(Boolean) });
+    navigate('ai-loading');
+    try {
+      const json = await callGroqEndpoint({ text: pastedText });
+      setAiExtraction(json);
+      navigate('ai-review');
+    } catch {
+      const parsed = parseBloodRequestText(pastedText, 'text_parsed');
+      setAiExtraction({
+        ...parsed,
+        notice:
+          'Parsed directly from your pasted message without guessing missing fields. Complete any red fields before sending.',
+      });
+      navigate('ai-review');
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-extrabold text-[#172033]">
+            AI Blood Request Scanner
+          </h1>
+          <p className="text-xs text-slate-600 mt-0.5">
+            Upload a blood request screenshot or paste a WhatsApp message to extract real fields without guessing.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => navigate('manual-request')}
+          className="px-4 py-2 rounded-xl border border-gray-200 bg-white text-xs font-bold text-[#172033]"
+        >
+          Switch to Manual Entry
+        </button>
+      </div>
+
+      {errorMsg && (
+        <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs text-[#D92332] font-semibold flex items-center gap-2">
+          <AlertCircle className="w-4 h-4" />
+          {errorMsg}
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        {/* Upload Image / Document */}
+        <div className="lg:col-span-7 border border-gray-200 rounded-3xl bg-white p-6 space-y-5">
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragActive(true);
+            }}
+            onDragLeave={() => setDragActive(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragActive(false);
+              const f = e.dataTransfer.files?.[0];
+              if (f) handleFile(f);
+            }}
+            className={`rounded-2xl border-2 border-dashed p-10 text-center transition-colors ${dragActive
+              ? 'border-[#D92332] bg-[#FDF2F3]'
+              : 'border-gray-300 bg-[#F6F7F9]'
+              }`}
+          >
+            <Upload className="w-9 h-9 text-[#D92332] mx-auto mb-3" />
+            <p className="text-sm font-extrabold text-[#172033]">
+              Drop blood request screenshot, photo, or document
+            </p>
+            <p className="text-xs text-slate-500 mt-1">
+              Supports PNG, JPG, WEBP, PDF up to 5 MB
+            </p>
+
+            <div className="flex flex-wrap justify-center gap-2.5 mt-6">
+              <button
+                type="button"
+                onClick={() => fileRef.current?.click()}
+                className="px-4 py-2.5 rounded-xl bg-[#D92332] hover:bg-[#B91C28] text-white text-xs font-bold inline-flex items-center gap-1.5"
+              >
+                <FileText className="w-4 h-4" />
+                Upload Screenshot / Doc
+              </button>
+              <button
+                type="button"
+                onClick={() => cameraRef.current?.click()}
+                className="px-4 py-2.5 rounded-xl bg-[#172033] hover:bg-[#25324D] text-white text-xs font-bold inline-flex items-center gap-1.5"
+              >
+                <Camera className="w-4 h-4" />
+                Capture Camera
+              </button>
+            </div>
+
+            <input
+              ref={fileRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp,application/pdf"
+              className="hidden"
+              onChange={(e) => e.target.files?.[0] && handleFile(e.target.files[0])}
+            />
+            <input
+              ref={cameraRef}
+              type="file"
+              accept="image/*"
+              capture="environment"
+              className="hidden"
+              onChange={(e) => e.target.files?.[0] && handleFile(e.target.files[0])}
+            />
+          </div>
+
+          {(selectedFile || uploadedScanPreview) && (
+            <div className="p-4 rounded-2xl bg-[#F6F7F9] border border-gray-200 flex items-center justify-between gap-4">
+              <div className="flex items-center gap-3">
+                {uploadedScanPreview ? (
+                  <img
+                    src={uploadedScanPreview}
+                    alt="Uploaded preview"
+                    className="w-14 h-14 rounded-xl object-cover border border-gray-200"
+                  />
+                ) : (
+                  <FileText className="w-8 h-8 text-[#D92332]" />
+                )}
+                <div>
+                  <p className="text-xs font-bold text-[#172033]">
+                    {selectedFile?.name || 'Uploaded Image'}
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    Preserved for authorized review only
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={runImageExtraction}
+                className="px-4 py-2.5 rounded-xl bg-[#D92332] text-white text-xs font-bold inline-flex items-center gap-1.5"
+              >
+                <Sparkles className="w-4 h-4" />
+                Scan Uploaded File
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Paste Real WhatsApp / SMS Text */}
+        <div className="lg:col-span-5 border border-gray-200 rounded-3xl bg-white p-6 flex flex-col justify-between space-y-4">
+          <div className="space-y-3">
+            <div className="flex items-center gap-2">
+              <MessageSquareText className="w-4 h-4 text-[#D92332]" />
+              <h2 className="text-sm font-extrabold text-[#172033]">
+                Paste WhatsApp / SMS Message
+              </h2>
+            </div>
+            <p className="text-xs text-slate-500">
+              Copy the blood requirement text from WhatsApp/SMS and paste it here for instant structured parsing with zero guesswork.
+            </p>
+            <textarea
+              rows={9}
+              maxLength={2500}
+              value={pastedText}
+              onChange={(e) => setPastedText(e.target.value)}
+              placeholder={`Location: KIMS Sunshine Hospital, Begumpet, Hyderabad\nContact Person: Swaroop\nContact Number: 8106231131\nBlood Group: B+ (2 units)`}
+              className="w-full rounded-2xl border border-gray-200 bg-[#F6F7F9] p-3.5 text-xs leading-relaxed focus:outline-none focus:border-[#D92332]"
+            />
+          </div>
+
+          <button
+            type="button"
+            onClick={runTextExtraction}
+            className="w-full py-3 rounded-xl bg-[#172033] hover:bg-[#25324D] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5"
+          >
+            <Sparkles className="w-4 h-4 text-[#D92332]" />
+            Parse Message Text
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function AiLoadingView() {
+  const { navigate } = useBloodLink();
+  return (
+    <div className="max-w-md mx-auto border border-gray-200 rounded-3xl bg-white p-8 text-center space-y-5">
+      <div className="relative w-24 h-28 rounded-2xl bg-[#F6F7F9] border border-gray-200 mx-auto overflow-hidden flex items-center justify-center">
+        <FileText className="w-9 h-9 text-slate-400" />
+        <div className="absolute inset-x-2 h-0.5 bg-[#D92332] shadow-[0_0_8px_#D92332] animate-scan-sweep" />
+      </div>
+      <div>
+        <h1 className="text-xl font-extrabold text-[#172033]">
+          Extracting Blood Request...
+        </h1>
+        <p className="text-xs text-slate-500 mt-1">
+          Parsing patient, hospital, and contact fields without guessing missing details.
+        </p>
+      </div>
+      <div className="inline-flex items-center gap-2 text-xs font-bold text-[#D92332]">
+        <Loader2 className="w-4 h-4 animate-spin" />
+        Scanning &amp; validating blood group format
+      </div>
+      <div>
+        <button
+          type="button"
+          onClick={() => navigate('ai-scanner')}
+          className="text-xs font-semibold text-slate-500 hover:text-[#172033]"
+        >
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export function AiReviewView() {
+  const {
+    currentUser,
+    aiExtraction,
+    aiSourceSample,
+    uploadedScanPreview,
+    setDraftRequest,
+    navigate,
+    showToast,
+  } = useBloodLink();
+
+  const [form, setForm] = useState({
+    patientName: aiExtraction?.patient_name || '',
+    bloodGroup: isValidBloodGroup(aiExtraction?.blood_group || '')
+      ? aiExtraction.blood_group
+      : '',
+    unitsRequired: aiExtraction?.units_required || 1,
+    hospitalName: aiExtraction?.hospital_name || '',
+    hospitalAddress: aiExtraction?.hospital_address || '',
+    city:
+      aiExtraction?.city ||
+      (currentUser.city && currentUser.city !== 'Set Location' ? currentUser.city : ''),
+    lat: currentUser.lat ?? 17.4156,
+    lng: currentUser.lng ?? 78.4092,
+    reason: aiExtraction?.reason || '',
+    requiredDate:
+      aiExtraction?.required_date || new Date().toISOString().slice(0, 10),
+    requiredTime: aiExtraction?.required_time || '18:00',
+    urgency: aiExtraction?.urgency || 'urgent',
+    contactName: aiExtraction?.contact_name || '',
+    contactNumber: aiExtraction?.contact_number || '',
+    additionalInstructions: aiExtraction?.additional_instructions || '',
+  });
+  const [locating, setLocating] = useState(false);
+
+  const missingSet = new Set(aiExtraction?.missing_fields || []);
+  const uncertainSet = new Set(aiExtraction?.uncertain_fields || []);
+
+  const inputCls = (key, isEmpty) => {
+    if (missingSet.has(key) || isEmpty) return 'border-[#D92332] bg-red-50/40';
+    if (uncertainSet.has(key)) return 'border-amber-400 bg-amber-50/40';
+    return 'border-gray-200 bg-[#F6F7F9]';
+  };
+
+  const handlePinHospital = async () => {
+    const queryStr = [form.hospitalName, form.hospitalAddress, form.city]
+      .filter(Boolean)
+      .join(', ');
+    if (queryStr.length < 3) {
+      showToast('Enter Hospital Name', 'Type hospital name or city first.', 'error');
+      return;
+    }
+    setLocating(true);
+    try {
+      const results = await searchPlacesNominatim(queryStr);
+      if (results.length > 0) {
+        const top = results[0];
+        setForm((prev) => ({
+          ...prev,
+          lat: top.lat,
+          lng: top.lng,
+          city: prev.city || top.city,
+        }));
+        showToast('Hospital Located on Map', top.displayName, 'success');
+      } else {
+        showToast('Location Not Found', 'Try adding city name with hospital.', 'info');
+      }
+    } catch (err) {
+      showToast(
+        'Map Search Error',
+        err instanceof Error ? err.message : 'Unable to search hospital.',
+        'error'
+      );
+    } finally {
+      setLocating(false);
+    }
+  };
+
+  const handleConfirm = (e) => {
+    e.preventDefault();
+    if (!isValidBloodGroup(form.bloodGroup)) {
+      showToast('Blood Group Required', 'Please select a valid blood group.', 'error');
+      return;
+    }
+    if (!form.patientName.trim() || !form.hospitalName.trim() || !form.hospitalAddress.trim()) {
+      showToast(
+        'Missing Required Fields',
+        'Please complete patient name, hospital name, and hospital address.',
+        'error'
+      );
+      return;
+    }
+
+    setDraftRequest({
+      patientName: form.patientName.trim(),
+      bloodGroup: form.bloodGroup,
+      unitsRequired: Number(form.unitsRequired),
+      hospitalName: form.hospitalName.trim(),
+      hospitalAddress: form.hospitalAddress.trim(),
+      city: form.city.trim(),
+      lat: form.lat,
+      lng: form.lng,
+      reason: form.reason.trim(),
+      requiredDate: form.requiredDate,
+      requiredTime: form.requiredTime || 'ASAP',
+      urgency: form.urgency,
+      contactName: form.contactName.trim() || currentUser.fullName,
+      contactNumber: form.contactNumber.trim(),
+      additionalInstructions: form.additionalInstructions.trim(),
+      sourceType: 'ai_scanner',
+      uploadedImagePreview: uploadedScanPreview || null,
+    });
+    navigate('request-preview');
+  };
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-extrabold text-[#172033]">
+            Review Extracted Details
+          </h1>
+          <p className="text-xs text-slate-600">
+            Red fields are missing; Amber fields are uncertain. Confirm before publishing.
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <StatusBadge
+            label={`Confidence: ${aiExtraction?.confidence ?? 0}%`}
+            tone={(aiExtraction?.confidence ?? 0) >= 75 ? 'green' : 'amber'}
+          />
+          <button
+            type="button"
+            onClick={() => navigate('ai-scanner')}
+            className="px-3 py-1.5 rounded-xl border border-gray-200 bg-white text-xs font-bold inline-flex items-center gap-1"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            Retry
+          </button>
+        </div>
+      </div>
+
+      {aiExtraction?.notice && (
+        <div className="rounded-xl bg-[#F6F7F9] border-l-4 border-l-amber-500 border border-gray-200 px-4 py-2.5 text-xs text-slate-700">
+          {aiExtraction.notice}
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div className="lg:col-span-4 space-y-4">
+          <div className="border border-gray-200 rounded-2xl bg-white p-4 space-y-3">
+            <h2 className="text-xs font-extrabold uppercase tracking-wider text-slate-500">
+              Source Preview
+            </h2>
+            {uploadedScanPreview ? (
+              <img
+                src={uploadedScanPreview}
+                alt="Uploaded request"
+                className="w-full rounded-xl border border-gray-200 object-contain max-h-64"
+              />
+            ) : aiSourceSample?.rawLines ? (
+              <div className="p-3 rounded-xl bg-[#F6F7F9] text-xs font-mono text-slate-700 space-y-1">
+                {aiSourceSample.rawLines.map((line, idx) => (
+                  <div key={idx}>{line}</div>
+                ))}
+              </div>
+            ) : (
+              <p className="text-xs text-slate-500">No preview image attached.</p>
+            )}
+          </div>
+
+          <div className="border border-gray-200 rounded-2xl bg-[#172033] text-slate-100 p-4">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-2">
+              Structured JSON Output
+            </p>
+            <pre className="text-[10px] overflow-x-auto max-h-56">
+              {JSON.stringify(aiExtraction || {}, null, 2)}
+            </pre>
+          </div>
+        </div>
+
+        <form
+          onSubmit={handleConfirm}
+          className="lg:col-span-8 border border-gray-200 rounded-2xl bg-white p-6 space-y-4"
+        >
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="text-xs font-semibold text-slate-700 block mb-1">
+                Patient Name *
+              </label>
+              <input
+                type="text"
+                required
+                placeholder="Enter patient name"
+                value={form.patientName}
+                onChange={(e) => setForm({ ...form, patientName: e.target.value })}
+                className={`w-full rounded-xl border px-3.5 py-2.5 text-sm ${inputCls(
+                  'patient_name',
+                  !form.patientName
+                )}`}
+              />
+            </div>
+
+            <div>
+              <label className="text-xs font-semibold text-slate-700 block mb-1">
+                Blood Group *
+              </label>
+              <select
+                required
+                value={form.bloodGroup}
+                onChange={(e) => setForm({ ...form, bloodGroup: e.target.value })}
+                className={`w-full rounded-xl border px-3.5 py-2.5 text-sm font-bold ${inputCls(
+                  'blood_group',
+                  !form.bloodGroup
+                )}`}
+              >
+                <option value="">-- Select Blood Group --</option>
+                {BLOOD_GROUPS.map((bg) => (
+                  <option key={bg} value={bg}>
+                    {bg}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="text-xs font-semibold text-slate-700 block mb-1">
+                Units Required *
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={10}
+                required
+                value={form.unitsRequired}
+                onChange={(e) => setForm({ ...form, unitsRequired: Number(e.target.value) })}
+                className={`w-full rounded-xl border px-3.5 py-2.5 text-sm ${inputCls(
+                  'units_required',
+                  false
+                )}`}
+              />
+            </div>
+
+            <div>
+              <label className="text-xs font-semibold text-slate-700 block mb-1">
+                Urgency Level
+              </label>
+              <select
+                value={form.urgency}
+                onChange={(e) => setForm({ ...form, urgency: e.target.value })}
+                className="w-full rounded-xl border border-gray-200 bg-[#F6F7F9] px-3.5 py-2.5 text-sm"
+              >
+                <option value="critical">Critical</option>
+                <option value="urgent">Urgent</option>
+                <option value="normal">Normal</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="text-xs font-semibold text-slate-700 block mb-1">
+                Hospital Name *
+              </label>
+              <input
+                type="text"
+                required
+                placeholder="e.g., KIMS Sunshine Hospital"
+                value={form.hospitalName}
+                onChange={(e) => setForm({ ...form, hospitalName: e.target.value })}
+                className={`w-full rounded-xl border px-3.5 py-2.5 text-sm ${inputCls(
+                  'hospital_name',
+                  !form.hospitalName
+                )}`}
+              />
+            </div>
+
+            <div>
+              <label className="text-xs font-semibold text-slate-700 block mb-1">
+                Hospital Address *
+              </label>
+              <input
+                type="text"
+                required
+                placeholder="Confirm full hospital address"
+                value={form.hospitalAddress}
+                onChange={(e) => setForm({ ...form, hospitalAddress: e.target.value })}
+                className={`w-full rounded-xl border px-3.5 py-2.5 text-sm ${inputCls(
+                  'hospital_address',
+                  !form.hospitalAddress
+                )}`}
+              />
+            </div>
+
+            <div>
+              <label className="text-xs font-semibold text-slate-700 block mb-1">
+                City *
+              </label>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  required
+                  placeholder="City"
+                  value={form.city}
+                  onChange={(e) => setForm({ ...form, city: e.target.value })}
+                  className="w-full rounded-xl border border-gray-200 bg-[#F6F7F9] px-3.5 py-2.5 text-sm"
+                />
+                <button
+                  type="button"
+                  onClick={handlePinHospital}
+                  disabled={locating}
+                  className="px-3 rounded-xl border border-gray-200 bg-[#F6F7F9] hover:bg-gray-200 text-xs font-bold shrink-0 inline-flex items-center gap-1"
+                  title="Locate hospital coordinates"
+                >
+                  <MapPin className="w-3.5 h-3.5 text-[#D92332]" />
+                  {locating ? '...' : 'Pin'}
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label className="text-xs font-semibold text-slate-700 block mb-1">
+                Required Time
+              </label>
+              <input
+                type="time"
+                value={form.requiredTime}
+                onChange={(e) => setForm({ ...form, requiredTime: e.target.value })}
+                className="w-full rounded-xl border border-gray-200 bg-[#F6F7F9] px-3.5 py-2.5 text-sm"
+              />
+            </div>
+
+            <div>
+              <label className="text-xs font-semibold text-slate-700 block mb-1">
+                Contact Name *
+              </label>
+              <input
+                type="text"
+                required
+                placeholder="Contact person"
+                value={form.contactName}
+                onChange={(e) => setForm({ ...form, contactName: e.target.value })}
+                className={`w-full rounded-xl border px-3.5 py-2.5 text-sm ${inputCls(
+                  'contact_name',
+                  !form.contactName
+                )}`}
+              />
+            </div>
+
+            <div>
+              <label className="text-xs font-semibold text-slate-700 block mb-1">
+                Contact Phone *
+              </label>
+              <input
+                type="text"
+                required
+                placeholder="Phone number"
+                value={form.contactNumber}
+                onChange={(e) => setForm({ ...form, contactNumber: e.target.value })}
+                className={`w-full rounded-xl border px-3.5 py-2.5 text-sm ${inputCls(
+                  'contact_number',
+                  !form.contactNumber
+                )}`}
+              />
+            </div>
+          </div>
+
+          <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 flex items-center gap-2 text-xs text-amber-900">
+            <ShieldAlert className="w-4 h-4 text-amber-700 shrink-0" />
+            <span>
+              Never broadcast without human confirmation. Review missing fields above.
+            </span>
+          </div>
+
+          <button
+            type="submit"
+            className="w-full py-3 rounded-xl bg-[#D92332] hover:bg-[#B91C28] text-white text-sm font-bold inline-flex items-center justify-center gap-2"
+          >
+            <CheckCircle2 className="w-4 h-4" />
+            SEND REQUEST (Preview First)
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+}

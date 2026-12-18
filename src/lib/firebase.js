@@ -1,0 +1,240 @@
+import { getApp, getApps, initializeApp } from 'firebase/app';
+import {
+  browserLocalPersistence,
+  createUserWithEmailAndPassword,
+  getAuth,
+  getRedirectResult,
+  GoogleAuthProvider,
+  onAuthStateChanged,
+  sendPasswordResetEmail,
+  setPersistence,
+  signInWithCredential,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  updateProfile,
+} from 'firebase/auth';
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  getFirestore,
+  initializeFirestore,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  runTransaction,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+
+const firebaseConfig = {
+  apiKey: import.meta.env?.VITE_FIREBASE_API_KEY || '',
+  authDomain: import.meta.env?.VITE_FIREBASE_AUTH_DOMAIN || '',
+  projectId: import.meta.env?.VITE_FIREBASE_PROJECT_ID || '',
+  storageBucket: import.meta.env?.VITE_FIREBASE_STORAGE_BUCKET || '',
+  messagingSenderId: import.meta.env?.VITE_FIREBASE_MESSAGING_SENDER_ID || '',
+  appId: import.meta.env?.VITE_FIREBASE_APP_ID || '',
+  measurementId: import.meta.env?.VITE_FIREBASE_MEASUREMENT_ID || undefined,
+};
+
+const hasRealValue = (val) =>
+  Boolean(val && !String(val).trim().startsWith('YOUR_'));
+
+export const isFirebaseConfigured = Boolean(
+  hasRealValue(firebaseConfig.apiKey) &&
+    hasRealValue(firebaseConfig.projectId) &&
+    hasRealValue(firebaseConfig.appId)
+);
+
+let app = null;
+let auth = null;
+let db = null;
+
+if (isFirebaseConfigured) {
+  app = getApps().length ? getApp() : initializeApp(firebaseConfig);
+  auth = getAuth(app);
+  setPersistence(auth, browserLocalPersistence).catch(() => undefined);
+  getRedirectResult(auth).catch(() => undefined);
+  try {
+    db = initializeFirestore(app, {
+      experimentalForceLongPolling: true,
+    });
+  } catch {
+    db = getFirestore(app);
+  }
+}
+
+/**
+ * Maps Firebase Auth error codes to safe, non-enumerating user messages.
+ */
+export function mapFirebaseAuthError(error) {
+  const code = error?.code || '';
+  if (
+    code === 'auth/invalid-credential' ||
+    code === 'auth/wrong-password' ||
+    code === 'auth/user-not-found' ||
+    code === 'auth/invalid-email'
+  ) {
+    return 'Invalid email or password.';
+  }
+  if (code === 'auth/email-already-in-use') {
+    return 'Unable to complete registration with this email. Try signing in instead.';
+  }
+  if (code === 'auth/weak-password') {
+    return 'Password is too weak. Use at least 8 characters.';
+  }
+  if (code === 'auth/too-many-requests') {
+    return 'Too many failed attempts. Please wait before trying again.';
+  }
+  if (code === 'auth/popup-closed-by-user') {
+    return 'Google sign-in popup was closed before completing.';
+  }
+  if (code === 'auth/popup-blocked') {
+    return 'Google sign-in popup was blocked by the browser. Allow popups or use Email & Password.';
+  }
+  if (code === 'auth/operation-not-allowed') {
+    return 'This sign-in method is not enabled yet in Firebase Console -> Authentication -> Sign-in method.';
+  }
+  if (code === 'auth/unauthorized-domain') {
+    return 'Google Sign-In requires this domain to be added in Firebase Authorized Domains. On phone/LAN links, please use Email & Password above.';
+  }
+  if (
+    String(error?.message || '').toLowerCase().includes('missing initial state') ||
+    code === 'auth/web-storage-unsupported'
+  ) {
+    return 'Mobile browser blocked cross-site Google sessionStorage. Please use Email & Password above or open the hosted Firebase URL in Chrome.';
+  }
+  return error instanceof Error ? error.message : 'Authentication failed.';
+}
+
+function assertAuthReady() {
+  if (!auth) {
+    throw new Error(
+      'Firebase is not configured yet. Add VITE_FIREBASE_* keys to your .env file.'
+    );
+  }
+  return auth;
+}
+
+export async function signUpUser(email, password, displayName) {
+  const firebaseAuth = assertAuthReady();
+  const userCredential = await createUserWithEmailAndPassword(
+    firebaseAuth,
+    email.trim(),
+    password
+  );
+  if (displayName && userCredential.user) {
+    await updateProfile(userCredential.user, {
+      displayName: displayName.trim().slice(0, 120),
+    });
+  }
+  return userCredential.user;
+}
+
+export async function signInUser(email, password) {
+  const firebaseAuth = assertAuthReady();
+  const userCredential = await signInWithEmailAndPassword(
+    firebaseAuth,
+    email.trim(),
+    password
+  );
+  return userCredential.user;
+}
+
+export async function signInWithGoogle() {
+  const firebaseAuth = assertAuthReady();
+  const isNativeCapacitor =
+    typeof window !== 'undefined' && Boolean(window.Capacitor?.isNativePlatform?.());
+
+  if (isNativeCapacitor) {
+    const nativePlugin =
+      window.Capacitor?.Plugins?.GoogleSignIn || window.Capacitor?.Plugins?.GoogleAuth;
+    if (!nativePlugin || typeof nativePlugin.signIn !== 'function') {
+      throw new Error(
+        'Native Google Sign-In plugin is not installed in this APK yet. Please use Email & Password above.'
+      );
+    }
+    const nativeUser = await nativePlugin.signIn();
+    const idToken = nativeUser?.authentication?.idToken || nativeUser?.idToken;
+    if (!idToken) {
+      throw new Error('Google Sign-In did not return an ID token.');
+    }
+    const credential = GoogleAuthProvider.credential(idToken);
+    const result = await signInWithCredential(firebaseAuth, credential);
+    return result.user;
+  }
+
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
+  const result = await signInWithPopup(firebaseAuth, provider);
+  return result.user;
+}
+
+export async function resetUserPassword(email) {
+  const firebaseAuth = assertAuthReady();
+  await sendPasswordResetEmail(firebaseAuth, email.trim());
+}
+
+export async function signOutFirebase() {
+  if (!auth) return;
+  await signOut(auth);
+}
+
+export function subscribeToAuthState(callback) {
+  if (!auth) {
+    callback(null);
+    return () => {};
+  }
+  return onAuthStateChanged(auth, callback);
+}
+
+export async function requestBrowserAlertPermission() {
+  if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported';
+  if (Notification.permission === 'granted') return 'granted';
+  if (Notification.permission === 'denied') return 'denied';
+  return Notification.requestPermission();
+}
+
+export function triggerDeviceAlert(title, body) {
+  if (typeof window === 'undefined' || !('Notification' in window)) return;
+  if (Notification.permission !== 'granted') return;
+  try {
+    if (navigator.serviceWorker?.controller) {
+      navigator.serviceWorker.ready.then((reg) => {
+        reg.showNotification(title, {
+          body,
+          icon: '/icon.svg',
+          badge: '/icon.svg',
+        });
+      });
+    } else {
+      new Notification(title, { body, icon: '/icon.svg' });
+    }
+  } catch {
+    // Ignore notification display restrictions in foreground tabs
+  }
+}
+
+export {
+  app,
+  auth,
+  db,
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  runTransaction,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+};

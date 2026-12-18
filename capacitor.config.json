@@ -1,0 +1,9 @@
+{
+  "appId": "com.bloodlink.app",
+  "appName": "BloodLink",
+  "webDir": "dist",
+  "bundledWebRuntime": false,
+  "server": {
+    "androidScheme": "https"
+  }
+}

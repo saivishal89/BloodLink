@@ -1,0 +1,19 @@
+{
+  "name": "BloodLink - Emergency Blood Coordination",
+  "short_name": "BloodLink",
+  "description": "Every Drop Counts. Every Life Matters. AI-powered blood request coordination and live donor tracking.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#172033",
+  "theme_color": "#D92332",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
