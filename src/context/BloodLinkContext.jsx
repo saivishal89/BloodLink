@@ -121,7 +121,10 @@ function withTimeout(promise, ms = 5000, label = 'Network request') {
   ]);
 }
 
+const IS_DEV_SERVER = Boolean(import.meta.env?.DEV);
+
 async function fetchRelayStore() {
+  if (!IS_DEV_SERVER) return null;
   try {
     const res = await fetch('/api/sync', { cache: 'no-store' });
     if (!res.ok) return null;
@@ -132,6 +135,7 @@ async function fetchRelayStore() {
 }
 
 async function postRelayStore(payload) {
+  if (!IS_DEV_SERVER) return null;
   try {
     const res = await fetch('/api/sync', {
       method: 'POST',
@@ -359,12 +363,14 @@ export function BloodLinkProvider({ children }) {
         }
       };
 
-      // Sync signed-in user to LAN relay and start fast multi-account polling
-      postRelayStore({ donors: [baseDonor] }).then((store) => applyRelaySnapshot(store));
-      const pollTimer = setInterval(() => {
-        fetchRelayStore().then((store) => applyRelaySnapshot(store));
-      }, 2500);
-      unsubscribers.push(() => clearInterval(pollTimer));
+      // Sync signed-in user to LAN relay and start fast multi-account polling in Vite dev only
+      if (IS_DEV_SERVER) {
+        postRelayStore({ donors: [baseDonor] }).then((store) => applyRelaySnapshot(store));
+        const pollTimer = setInterval(() => {
+          fetchRelayStore().then((store) => applyRelaySnapshot(store));
+        }, 2500);
+        unsubscribers.push(() => clearInterval(pollTimer));
+      }
 
       // Background Firestore profile sync (never hangs boot)
       (async () => {
