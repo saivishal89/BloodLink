@@ -25,9 +25,9 @@ export function checkRateLimit(
   const now = Date.now();
 
   if (buckets.size > MAX_BUCKETS) {
-    for (const [k, entry] of buckets.entries()) {
+    buckets.forEach((entry, k) => {
       if (entry.resetAt <= now) buckets.delete(k);
-    }
+    });
   }
 
   const current = buckets.get(key);
