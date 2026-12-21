@@ -34,28 +34,19 @@ export function ManualRequestView() {
   const [searchingMap, setSearchingMap] = useState(false);
 
   const handleSearchHospital = async () => {
+    if (searchingMap) return;
     const q = mapQuery.trim() || `${draftRequest.hospitalName} ${draftRequest.city}`.trim();
     if (q.length < 3) {
       showToast('Enter Hospital or Area', 'Type at least 3 characters to search on the map.', 'info');
       return;
     }
     setSearchingMap(true);
+    setSearchResults([]);
     try {
       const results = await searchPlacesNominatim(q);
       setSearchResults(results);
       if (results.length === 0) {
         showToast('No Matches Found', 'Try adding city or area name.', 'info');
-      } else {
-        const first = results[0];
-        setDraftRequest((prev) => ({
-          ...prev,
-          hospitalName: prev.hospitalName || first.name,
-          hospitalAddress: first.displayName,
-          city: first.city || prev.city,
-          lat: first.lat,
-          lng: first.lng,
-          sourceType: 'manual',
-        }));
       }
     } catch (err) {
       showToast(
@@ -66,6 +57,20 @@ export function ManualRequestView() {
     } finally {
       setSearchingMap(false);
     }
+  };
+
+  const handleSelectHospital = (place) => {
+    setDraftRequest((prev) => ({
+      ...prev,
+      hospitalPlaceId: place.id,
+      hospitalName: place.name,
+      hospitalAddress: place.address || place.displayName,
+      city: place.city || prev.city,
+      lat: place.lat,
+      lng: place.lng,
+    }));
+    setMapQuery(place.name);
+    setSearchResults([]);
   };
 
   const handleUseMyGps = async () => {
@@ -226,47 +231,47 @@ export function ManualRequestView() {
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <div className="space-y-3">
-              <div className="flex gap-2">
+            <div className="space-y-3 min-w-0">
+              <div className="flex items-stretch gap-2 w-full min-w-0">
                 <input
                   type="text"
-                  placeholder="Search any hospital or area (e.g., KIMS Begumpet)"
+                  placeholder="Search hospital or area (e.g., KIMS Begumpet)"
                   value={mapQuery}
-                  onChange={(e) => setMapQuery(e.target.value)}
-                  className="flex-1 rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs"
+                  onChange={(e) => {
+                    setMapQuery(e.target.value);
+                    if (e.target.value.trim().length === 0) setSearchResults([]);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleSearchHospital();
+                    }
+                  }}
+                  className="min-w-0 flex-1 rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm"
                 />
                 <button
                   type="button"
                   onClick={handleSearchHospital}
                   disabled={searchingMap}
-                  className="px-3.5 py-2 rounded-xl bg-[#172033] text-white text-xs font-bold inline-flex items-center gap-1 shrink-0"
+                  className="px-4 py-2.5 rounded-xl bg-[#172033] hover:bg-[#25324D] disabled:opacity-60 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shrink-0 whitespace-nowrap"
                 >
                   <Search className="w-3.5 h-3.5" />
-                  {searchingMap ? 'Searching...' : 'Find'}
+                  {searchingMap ? 'Finding...' : 'Find'}
                 </button>
               </div>
 
               {searchResults.length > 0 && (
-                <div className="space-y-1.5 max-h-36 overflow-y-auto">
+                <div className="space-y-1.5 max-h-44 overflow-y-auto pr-0.5">
                   {searchResults.map((place) => (
                     <button
                       key={place.id}
                       type="button"
-                      onClick={() =>
-                        setDraftRequest((prev) => ({
-                          ...prev,
-                          hospitalName: place.name,
-                          hospitalAddress: place.displayName,
-                          city: place.city || prev.city,
-                          lat: place.lat,
-                          lng: place.lng,
-                        }))
-                      }
-                      className="w-full p-2.5 rounded-xl border border-gray-200 bg-white hover:border-[#D92332] text-left text-xs"
+                      onClick={() => handleSelectHospital(place)}
+                      className="w-full p-2.5 rounded-xl border border-gray-200 bg-white hover:border-[#D92332] text-left text-xs transition-colors"
                     >
-                      <div className="font-bold text-[#172033]">{place.name}</div>
-                      <div className="text-[11px] text-slate-500 line-clamp-1">
-                        {place.displayName}
+                      <div className="font-bold text-[#172033] truncate">{place.name}</div>
+                      <div className="text-[11px] text-slate-500 line-clamp-2">
+                        {place.address || place.displayName}
                       </div>
                     </button>
                   ))}
@@ -365,22 +370,40 @@ export function ManualRequestView() {
 export function RequestPreviewView() {
   const { draftRequest, publishDraftRequest, navigate } = useBloodLink();
   const [publishing, setPublishing] = useState(false);
+  const [publishFailed, setPublishFailed] = useState(false);
+
+  const handleBroadcast = async () => {
+    if (publishing) return;
+    setPublishing(true);
+    setPublishFailed(false);
+    try {
+      const created = await publishDraftRequest();
+      if (created) {
+        navigate('request-published');
+      } else {
+        setPublishFailed(true);
+      }
+    } finally {
+      setPublishing(false);
+    }
+  };
 
   return (
     <div className="max-w-2xl mx-auto space-y-5">
       <button
         type="button"
+        disabled={publishing}
         onClick={() =>
           navigate(draftRequest.sourceType === 'ai_scanner' ? 'ai-review' : 'manual-request')
         }
-        className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600"
+        className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600 disabled:opacity-50"
       >
         <ArrowLeft className="w-4 h-4" />
         Back to Edit
       </button>
 
-      <div className="border border-gray-200 rounded-3xl bg-white p-7 space-y-5">
-        <div className="flex items-center justify-between pb-4 border-b border-gray-200">
+      <div className="border border-gray-200 rounded-3xl bg-white p-6 sm:p-7 space-y-5">
+        <div className="flex items-center justify-between gap-2 pb-4 border-b border-gray-200">
           <div>
             <p className="text-xs font-bold uppercase text-[#D92332]">
               Confirm Broadcast Preview
@@ -407,7 +430,12 @@ export function RequestPreviewView() {
             <span className="text-slate-500">Hospital</span>
             <p className="font-bold text-[#172033] break-words">
               {draftRequest.hospitalName}
-              {draftRequest.hospitalAddress ? ` — ${draftRequest.hospitalAddress}` : ''}
+              {draftRequest.hospitalAddress &&
+              !draftRequest.hospitalAddress
+                .toLowerCase()
+                .startsWith(String(draftRequest.hospitalName || '').toLowerCase())
+                ? ` — ${draftRequest.hospitalAddress}`
+                : ''}
             </p>
           </div>
           <div className="sm:col-span-2">
@@ -416,22 +444,30 @@ export function RequestPreviewView() {
           </div>
         </div>
 
+        {publishFailed && (
+          <div
+            role="alert"
+            className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs text-[#D92332] font-semibold flex items-start gap-2"
+          >
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>
+              Could not confirm broadcast to Firestore yet. Your request ID is preserved so retrying will not create a duplicate. Check your connection and tap Retry.
+            </span>
+          </div>
+        )}
+
         <button
           type="button"
           disabled={publishing}
-          onClick={async () => {
-            setPublishing(true);
-            try {
-              const created = await publishDraftRequest();
-              if (created) navigate('request-published');
-            } finally {
-              setPublishing(false);
-            }
-          }}
+          onClick={handleBroadcast}
           className="w-full py-3.5 rounded-xl bg-[#D92332] hover:bg-[#B91C28] disabled:opacity-60 text-white text-sm font-bold inline-flex items-center justify-center gap-2"
         >
           <Radio className="w-4 h-4" />
-          {publishing ? 'Broadcasting Request...' : 'Confirm & Broadcast Request'}
+          {publishing
+            ? 'Broadcasting Request...'
+            : publishFailed
+              ? 'Retry Broadcast Request'
+              : 'Confirm & Broadcast Request'}
         </button>
       </div>
     </div>

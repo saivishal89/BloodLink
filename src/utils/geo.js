@@ -125,13 +125,46 @@ export function hasGoogleMapsKey() {
   return Boolean(import.meta.env?.VITE_GOOGLE_MAPS_API_KEY);
 }
 
+function normalizeSegment(value) {
+  return String(value || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function normalizeHospitalAddress(name, displayName) {
+  const cleanName = normalizeSegment(name);
+  const parts = String(displayName || '')
+    .split(',')
+    .map(normalizeSegment)
+    .filter(Boolean);
+
+  const seen = new Set();
+  const uniqueParts = [];
+  const lowerName = cleanName.toLowerCase();
+
+  for (const part of parts) {
+    const key = part.toLowerCase();
+    if (seen.has(key)) continue;
+    // Skip redundant leading hospital name inside address
+    if (uniqueParts.length === 0 && lowerName && key === lowerName) {
+      seen.add(key);
+      continue;
+    }
+    seen.add(key);
+    uniqueParts.push(part);
+  }
+
+  return uniqueParts.join(', ') || normalizeSegment(displayName);
+}
+
 /**
- * Searches real places/hospitals worldwide using OpenStreetMap Nominatim.
+ * Searches real places/hospitals worldwide using OpenStreetMap Nominatim,
+ * returning deduplicated normalized results.
  */
 export async function searchPlacesNominatim(queryText) {
   const q = String(queryText || '').trim();
   if (q.length < 3) return [];
-  const url = `https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&limit=5&q=${encodeURIComponent(
+  const url = `https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&limit=10&q=${encodeURIComponent(
     q
   )}`;
   const res = await fetch(url, {
@@ -142,19 +175,49 @@ export async function searchPlacesNominatim(queryText) {
   }
   const rows = await res.json();
   if (!Array.isArray(rows)) return [];
-  return rows.map((row) => {
+
+  const seenIds = new Set();
+  const seenLocations = new Set();
+  const results = [];
+
+  for (const row of rows) {
+    const lat = Number(Number(row.lat).toFixed(5));
+    const lng = Number(Number(row.lon).toFixed(5));
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+
+    const stableId =
+      row.osm_type && row.osm_id
+        ? `${row.osm_type}:${row.osm_id}`
+        : String(row.place_id);
+    if (seenIds.has(stableId)) continue;
+
     const addr = row.address || {};
     const city =
       addr.city || addr.town || addr.village || addr.state_district || addr.state || '';
     const shortName =
-      row.name || String(row.display_name || '').split(',')[0]?.trim() || q;
-    return {
-      id: String(row.place_id),
+      normalizeSegment(row.name) ||
+      normalizeSegment(String(row.display_name || '').split(',')[0]) ||
+      q;
+    const cleanAddress = normalizeHospitalAddress(shortName, row.display_name);
+
+    // Deduplicate same hospital returned as multiple OSM nodes/ways near identical coords
+    const locKey = `${shortName.toLowerCase()}|${city.toLowerCase()}|${lat.toFixed(3)}|${lng.toFixed(3)}`;
+    if (seenLocations.has(locKey)) continue;
+
+    seenIds.add(stableId);
+    seenLocations.add(locKey);
+    results.push({
+      id: stableId,
       name: shortName,
-      displayName: row.display_name,
-      city,
-      lat: Number(Number(row.lat).toFixed(5)),
-      lng: Number(Number(row.lon).toFixed(5)),
-    };
-  });
+      address: cleanAddress,
+      displayName: cleanAddress,
+      city: normalizeSegment(city),
+      lat,
+      lng,
+    });
+
+    if (results.length >= 6) break;
+  }
+
+  return results;
 }

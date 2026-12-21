@@ -32,14 +32,16 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 
+const cleanEnv = (val) => String(val || '').trim().replace(/^['"]|['"]$/g, '');
+
 const firebaseConfig = {
-  apiKey: import.meta.env?.VITE_FIREBASE_API_KEY || '',
-  authDomain: import.meta.env?.VITE_FIREBASE_AUTH_DOMAIN || '',
-  projectId: import.meta.env?.VITE_FIREBASE_PROJECT_ID || '',
-  storageBucket: import.meta.env?.VITE_FIREBASE_STORAGE_BUCKET || '',
-  messagingSenderId: import.meta.env?.VITE_FIREBASE_MESSAGING_SENDER_ID || '',
-  appId: import.meta.env?.VITE_FIREBASE_APP_ID || '',
-  measurementId: import.meta.env?.VITE_FIREBASE_MEASUREMENT_ID || undefined,
+  apiKey: cleanEnv(import.meta.env?.VITE_FIREBASE_API_KEY),
+  authDomain: cleanEnv(import.meta.env?.VITE_FIREBASE_AUTH_DOMAIN),
+  projectId: cleanEnv(import.meta.env?.VITE_FIREBASE_PROJECT_ID),
+  storageBucket: cleanEnv(import.meta.env?.VITE_FIREBASE_STORAGE_BUCKET),
+  messagingSenderId: cleanEnv(import.meta.env?.VITE_FIREBASE_MESSAGING_SENDER_ID),
+  appId: cleanEnv(import.meta.env?.VITE_FIREBASE_APP_ID),
+  measurementId: cleanEnv(import.meta.env?.VITE_FIREBASE_MEASUREMENT_ID) || undefined,
 };
 
 const hasRealValue = (val) =>
@@ -62,7 +64,7 @@ if (isFirebaseConfigured) {
   getRedirectResult(auth).catch(() => undefined);
   try {
     db = initializeFirestore(app, {
-      experimentalForceLongPolling: true,
+      experimentalAutoDetectLongPolling: true,
     });
   } catch {
     db = getFirestore(app);
@@ -80,7 +82,7 @@ export function mapFirebaseAuthError(error) {
     code === 'auth/user-not-found' ||
     code === 'auth/invalid-email'
   ) {
-    return 'Invalid email or password.';
+    return 'Invalid email or password. If this email was originally created with Google Sign-In, use "Continue with Google" below (or tap Forgot password? to set a password).';
   }
   if (code === 'auth/email-already-in-use') {
     return 'Unable to complete registration with this email. Try signing in instead.';

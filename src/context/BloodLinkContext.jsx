@@ -85,6 +85,7 @@ function makeDefaultDraft(user) {
     additionalInstructions: '',
     sourceType: 'manual',
     uploadedImagePreview: null,
+    clientRequestId: `req_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
   };
 }
 
@@ -195,6 +196,7 @@ export function BloodLinkProvider({ children }) {
   const toastTimerRef = useRef(null);
   const seenNotifIdsRef = useRef(new Set());
   const notifBootstrappedRef = useRef(false);
+  const publishingRef = useRef(false);
 
   useEffect(() => {
     return () => {
@@ -890,179 +892,213 @@ export function BloodLinkProvider({ children }) {
   };
 
   const publishDraftRequest = async () => {
+    if (publishingRef.current) {
+      return null;
+    }
     if (currentUser.accountStatus !== 'active') {
       showToast('Account Restricted', 'Suspended or closing accounts cannot publish requests.', 'error');
       return null;
     }
+    if (liveMode && !firebaseUser?.uid) {
+      showToast('Session Expired', 'Please sign in again before broadcasting a request.', 'error');
+      return null;
+    }
 
-    const safeUnits = Math.min(10, Math.max(1, Math.round(Number(draftRequest.unitsRequired) || 1)));
-    const reqId = `req_${Date.now()}`;
-    const nowIso = new Date().toISOString();
+    publishingRef.current = true;
+    try {
+      const safeUnits = Math.min(10, Math.max(1, Math.round(Number(draftRequest.unitsRequired) || 1)));
+      // Reuse stable clientRequestId so retrying after a slow ACK is idempotent
+      const reqId = draftRequest.clientRequestId || `req_${Date.now()}`;
+      const nowIso = new Date().toISOString();
 
-    const newReq = {
-      id: reqId,
-      requesterId: currentUser.id,
-      requesterName: currentUser.fullName,
-      patientName: sanitizeText(draftRequest.patientName, 120) || 'Patient',
-      bloodGroup: draftRequest.bloodGroup,
-      unitsRequired: safeUnits,
-      unitsArranged: 0,
-      hospitalName: sanitizeText(draftRequest.hospitalName, 180) || 'Hospital',
-      hospitalAddress: sanitizeText(draftRequest.hospitalAddress, 240),
-      city: sanitizeText(draftRequest.city, 80) || currentUser.city,
-      lat: typeof draftRequest.lat === 'number' ? draftRequest.lat : 17.4156,
-      lng: typeof draftRequest.lng === 'number' ? draftRequest.lng : 78.4092,
-      reason: sanitizeText(draftRequest.reason, 240) || 'Urgent clinical requirement',
-      requiredDate: sanitizeText(draftRequest.requiredDate, 20),
-      requiredTime: sanitizeText(draftRequest.requiredTime, 20),
-      urgency: ['critical', 'urgent', 'normal'].includes(draftRequest.urgency)
-        ? draftRequest.urgency
-        : 'urgent',
-      contactName: sanitizeText(draftRequest.contactName, 120) || currentUser.fullName,
-      contactNumber: sanitizePhone(draftRequest.contactNumber) || currentUser.mobileNumber,
-      additionalInstructions: sanitizeText(draftRequest.additionalInstructions, 300),
-      sourceType: draftRequest.sourceType || 'manual',
-      uploadedImagePreview:
-        typeof draftRequest.uploadedImagePreview === 'string' &&
-        draftRequest.uploadedImagePreview.length <= 60_000
-          ? draftRequest.uploadedImagePreview
-          : null,
-      status: 'broadcasting',
-      notifiedDonorCount: 0,
-      createdAt: nowIso,
-      updatedAt: nowIso,
-    };
+      const newReq = {
+        id: reqId,
+        requesterId: currentUser.id,
+        requesterName: currentUser.fullName,
+        patientName: sanitizeText(draftRequest.patientName, 120) || 'Patient',
+        bloodGroup: draftRequest.bloodGroup,
+        unitsRequired: safeUnits,
+        unitsArranged: 0,
+        hospitalName: sanitizeText(draftRequest.hospitalName, 180) || 'Hospital',
+        hospitalAddress: sanitizeText(draftRequest.hospitalAddress, 240),
+        city: sanitizeText(draftRequest.city, 80) || currentUser.city,
+        lat: typeof draftRequest.lat === 'number' ? draftRequest.lat : 17.4156,
+        lng: typeof draftRequest.lng === 'number' ? draftRequest.lng : 78.4092,
+        reason: sanitizeText(draftRequest.reason, 240) || 'Urgent clinical requirement',
+        requiredDate: sanitizeText(draftRequest.requiredDate, 20),
+        requiredTime: sanitizeText(draftRequest.requiredTime, 20),
+        urgency: ['critical', 'urgent', 'normal'].includes(draftRequest.urgency)
+          ? draftRequest.urgency
+          : 'urgent',
+        contactName: sanitizeText(draftRequest.contactName, 120) || currentUser.fullName,
+        contactNumber: sanitizePhone(draftRequest.contactNumber) || currentUser.mobileNumber,
+        additionalInstructions: sanitizeText(draftRequest.additionalInstructions, 300),
+        sourceType: draftRequest.sourceType || 'manual',
+        uploadedImagePreview:
+          typeof draftRequest.uploadedImagePreview === 'string' &&
+          draftRequest.uploadedImagePreview.length <= 45_000
+            ? draftRequest.uploadedImagePreview
+            : null,
+        status: 'broadcasting',
+        notifiedDonorCount: 0,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
 
-    const newUnits = Array.from({ length: safeUnits }, (_, idx) => ({
-      id: `${reqId}_unit_${idx + 1}`,
-      requestId: reqId,
-      unitNumber: idx + 1,
-      status: 'open',
-      reservedByDonorId: null,
-      donationId: null,
-      updatedAt: nowIso,
-    }));
+      const newUnits = Array.from({ length: safeUnits }, (_, idx) => ({
+        id: `${reqId}_unit_${idx + 1}`,
+        requestId: reqId,
+        unitNumber: idx + 1,
+        status: 'open',
+        reservedByDonorId: null,
+        donationId: null,
+        updatedAt: nowIso,
+      }));
 
-    if (liveMode && db) {
-      let recipientList = donors.filter((d) => (d.userId || d.id) && (d.userId || d.id) !== currentUser.id);
-      try {
-        const [donorsSnap, relayStore] = await Promise.all([
-          withTimeout(getDocs(collection(db, 'donors')), 10000, 'Fetch donors').catch(() => null),
-          fetchRelayStore(),
-        ]);
-        const fsDonors = donorsSnap
-          ? donorsSnap.docs.map((d) => ({ ...d.data(), id: d.id }))
-          : [];
-        const relayDonors = Array.isArray(relayStore?.donors) ? relayStore.donors : [];
-        const merged = mergeById(mergeById(donors, fsDonors), relayDonors);
-        const uniqueRecipients = new Map();
-        for (const d of merged) {
-          const rid = d?.userId || d?.id;
-          if (rid && rid !== currentUser.id && !uniqueRecipients.has(rid)) {
-            uniqueRecipients.set(rid, d);
-          }
-        }
-        recipientList = Array.from(uniqueRecipients.values());
-      } catch {
-        // use local donors fallback
-      }
-
-      newReq.notifiedDonorCount = recipientList.length;
-
-      const generatedNotifs = recipientList.map((recipient, idx) => {
-        const recipientId = recipient.userId || recipient.id;
-        const compat = isDonorCompatible(recipient.bloodGroup || 'O+', newReq.bloodGroup);
-        const notifId = `not_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
-        return {
-          id: notifId,
-          recipientUserId: recipientId,
-          category: 'Emergency blood requests',
-          title: `BLOOD NEEDED - ${newReq.urgency.toUpperCase()} (${newReq.bloodGroup})`,
-          message: `${newReq.unitsRequired} unit(s) at ${newReq.hospitalName}${
-            newReq.city ? `, ${newReq.city}` : ''
-          }. ${compat ? 'Your blood group is compatible!' : 'Please help share with a compatible donor.'}`,
-          requestId: reqId,
-          isRead: false,
-          createdAt: nowIso,
-        };
-      });
-
-      try {
-        const requestBatch = writeBatch(db);
-        requestBatch.set(doc(db, 'blood_requests', reqId), newReq);
-        for (const unit of newUnits) {
-          requestBatch.set(doc(db, 'request_units', unit.id), unit);
-        }
-        await withTimeout(requestBatch.commit(), 12000, 'Firestore request broadcast');
-      } catch (err) {
-        logger.error('firestore_publish_request_error', err);
-        const reason =
-          err?.code === 'permission-denied'
-            ? 'Firestore permission denied. Check firestore.rules in Firebase Console.'
-            : err instanceof Error
-              ? err.message
-              : 'Network error while broadcasting request.';
-        showToast('Broadcast Failed', reason, 'error');
-        return null;
-      }
-
-      // Send notifications in a separate batch so request remains live even if one alert fails
-      if (generatedNotifs.length > 0) {
+      if (liveMode && db) {
+        let recipientList = donors.filter((d) => (d.userId || d.id) && (d.userId || d.id) !== currentUser.id);
         try {
-          const notifBatch = writeBatch(db);
-          for (const n of generatedNotifs) {
-            notifBatch.set(doc(db, 'notifications', n.id), n);
+          const [donorsSnap, relayStore] = await Promise.all([
+            withTimeout(getDocs(collection(db, 'donors')), 10000, 'Fetch donors').catch(() => null),
+            fetchRelayStore(),
+          ]);
+          const fsDonors = donorsSnap
+            ? donorsSnap.docs.map((d) => ({ ...d.data(), id: d.id }))
+            : [];
+          const relayDonors = Array.isArray(relayStore?.donors) ? relayStore.donors : [];
+          const merged = mergeById(mergeById(donors, fsDonors), relayDonors);
+          const uniqueRecipients = new Map();
+          for (const d of merged) {
+            const rid = d?.userId || d?.id;
+            if (rid && rid !== currentUser.id && !uniqueRecipients.has(rid)) {
+              uniqueRecipients.set(rid, d);
+            }
           }
-          await withTimeout(notifBatch.commit(), 10000, 'Firestore notifications');
-        } catch (err) {
-          logger.error('firestore_notifications_batch_error', err);
+          recipientList = Array.from(uniqueRecipients.values());
+        } catch {
+          // use local donors fallback
         }
+
+        newReq.notifiedDonorCount = recipientList.length;
+
+        const generatedNotifs = recipientList.map((recipient, idx) => {
+          const recipientId = recipient.userId || recipient.id;
+          const compat = isDonorCompatible(recipient.bloodGroup || 'O+', newReq.bloodGroup);
+          const notifId = `not_${reqId}_${idx}`;
+          return {
+            id: notifId,
+            recipientUserId: recipientId,
+            category: 'Emergency blood requests',
+            title: `BLOOD NEEDED - ${newReq.urgency.toUpperCase()} (${newReq.bloodGroup})`,
+            message: `${newReq.unitsRequired} unit(s) at ${newReq.hospitalName}${
+              newReq.city ? `, ${newReq.city}` : ''
+            }. ${compat ? 'Your blood group is compatible!' : 'Please help share with a compatible donor.'}`,
+            requestId: reqId,
+            isRead: false,
+            createdAt: nowIso,
+          };
+        });
+
+        let persisted = false;
+        try {
+          const requestBatch = writeBatch(db);
+          requestBatch.set(doc(db, 'blood_requests', reqId), newReq);
+          for (const unit of newUnits) {
+            requestBatch.set(doc(db, 'request_units', unit.id), unit);
+          }
+          await withTimeout(requestBatch.commit(), 15000, 'Firestore request broadcast');
+          persisted = true;
+        } catch (err) {
+          logger.error('firestore_publish_request_error', err);
+          // Verify whether Firestore actually committed despite slow ACK / timeout
+          try {
+            const existingSnap = await withTimeout(
+              getDoc(doc(db, 'blood_requests', reqId)),
+              6000,
+              'Verify request write'
+            );
+            if (existingSnap.exists()) {
+              persisted = true;
+            }
+          } catch {
+            persisted = false;
+          }
+
+          if (!persisted) {
+            const reason =
+              err?.code === 'permission-denied'
+                ? 'Firestore permission denied. Publish firestore.rules in Firebase Console.'
+                : err instanceof Error
+                  ? `${err.message}. Check your internet connection and tap Retry.`
+                  : 'Network error while broadcasting request. Tap Retry.';
+            showToast('Broadcast Failed', reason, 'error');
+            return null;
+          }
+        }
+
+        // Send notifications in a separate idempotent batch so request remains live
+        if (generatedNotifs.length > 0) {
+          try {
+            const notifBatch = writeBatch(db);
+            for (const n of generatedNotifs) {
+              notifBatch.set(doc(db, 'notifications', n.id), n);
+            }
+            await withTimeout(notifBatch.commit(), 12000, 'Firestore notifications');
+          } catch (err) {
+            logger.error('firestore_notifications_batch_error', err);
+          }
+        }
+
+        setRequests((prev) => sortByIsoDesc(mergeById(prev, [newReq]), 'createdAt'));
+        setRequestUnits((prev) => mergeById(prev, newUnits));
+        setSelectedRequestId(reqId);
+        // Reset draft idempotency key for the next brand-new request
+        setDraftRequest(makeDefaultDraft(currentUser));
+
+        postRelayStore({
+          requests: [newReq],
+          requestUnits: newUnits,
+          notifications: generatedNotifs,
+        });
+
+        appendAudit(
+          'REQUEST_PUBLISHED',
+          `blood_requests/${reqId}`,
+          `Broadcast ${newReq.bloodGroup} (${safeUnits}U) to ${recipientList.length} user(s).`
+        );
+        showToast(
+          'Blood Request Broadcast',
+          recipientList.length > 0
+            ? `Sent live to ${recipientList.length} registered member(s).`
+            : 'Request is live! No other registered donors found yet.',
+          'success'
+        );
+        return newReq;
       }
 
+      const matchedDonors = donors.filter(
+        (d) => d.available && isDonorCompatible(d.bloodGroup, draftRequest.bloodGroup)
+      );
+      newReq.notifiedDonorCount = Math.max(matchedDonors.length * 12, 8);
       setRequests((prev) => [newReq, ...prev]);
       setRequestUnits((prev) => [...newUnits, ...prev]);
       setSelectedRequestId(reqId);
-
-      postRelayStore({
-        requests: [newReq],
-        requestUnits: newUnits,
-        notifications: generatedNotifs,
-      });
-
+      setDraftRequest(makeDefaultDraft(currentUser));
+      pushNotification(
+        'Emergency blood requests',
+        `BLOOD NEEDED - ${newReq.urgency.toUpperCase()} (${newReq.bloodGroup})`,
+        `${newReq.unitsRequired} unit(s) at ${newReq.hospitalName}, ${newReq.city}.`,
+        { requestId: reqId }
+      );
       appendAudit(
         'REQUEST_PUBLISHED',
         `blood_requests/${reqId}`,
-        `Broadcast ${newReq.bloodGroup} (${safeUnits}U) to ${recipientList.length} user(s).`
-      );
-      showToast(
-        'Blood Request Broadcast',
-        recipientList.length > 0
-          ? `Sent live to ${recipientList.length} registered member(s).`
-          : 'Request is live! No other registered donors found yet.',
-        'success'
+        `Published ${newReq.bloodGroup} (${newReq.unitsRequired}U) via ${newReq.sourceType}.`
       );
       return newReq;
+    } finally {
+      publishingRef.current = false;
     }
-
-    const matchedDonors = donors.filter(
-      (d) => d.available && isDonorCompatible(d.bloodGroup, draftRequest.bloodGroup)
-    );
-    newReq.notifiedDonorCount = Math.max(matchedDonors.length * 12, 8);
-    setRequests((prev) => [newReq, ...prev]);
-    setRequestUnits((prev) => [...newUnits, ...prev]);
-    setSelectedRequestId(reqId);
-    pushNotification(
-      'Emergency blood requests',
-      `BLOOD NEEDED - ${newReq.urgency.toUpperCase()} (${newReq.bloodGroup})`,
-      `${newReq.unitsRequired} unit(s) at ${newReq.hospitalName}, ${newReq.city}.`,
-      { requestId: reqId }
-    );
-    appendAudit(
-      'REQUEST_PUBLISHED',
-      `blood_requests/${reqId}`,
-      `Published ${newReq.bloodGroup} (${newReq.unitsRequired}U) via ${newReq.sourceType}.`
-    );
-    return newReq;
   };
 
   const acceptRequestUnit = async (requestId) => {

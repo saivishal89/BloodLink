@@ -114,25 +114,61 @@ export function AiScannerUploadView() {
 
   const callGroqEndpoint = async (payload) => {
     const endpoint = import.meta.env?.VITE_AI_SCAN_ENDPOINT || '/api/ai/scan-request';
-    const headers = { 'Content-Type': 'application/json' };
+    const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
     if (firebaseUser?.getIdToken) {
       const token = await firebaseUser.getIdToken();
       if (token) headers.Authorization = `Bearer ${token}`;
     }
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(payload),
-    });
-    const contentType = res.headers.get('content-type') || '';
-    if (!contentType.includes('application/json')) {
-      if (res.status === 413) {
-        throw new Error('Image was too large for the server. Please try a clearer cropped screenshot.');
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 35_000);
+    let res;
+    try {
+      res = await fetch(endpoint, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+    } catch (err) {
+      if (err?.name === 'AbortError') {
+        throw new Error('AI scanner timed out. Please retry or enter details manually.');
       }
-      throw new Error(`AI scanner server returned HTTP ${res.status}. Please retry or paste the text.`);
+      throw new Error('Network error reaching AI scanner. Check your connection and retry.');
+    } finally {
+      clearTimeout(timer);
     }
-    const json = await res.json();
-    if (!res.ok) throw new Error(json.error || `AI scan failed (${res.status}).`);
+
+    const rawText = await res.text();
+    let json = null;
+    try {
+      json = rawText ? JSON.parse(rawText) : null;
+    } catch {
+      json = null;
+    }
+
+    if (!res.ok) {
+      if (res.status === 413) {
+        throw new Error('Image was too large for the server. Please crop or retry.');
+      }
+      throw new Error(
+        json?.error || `AI scanner server error (HTTP ${res.status}). Please retry or use manual entry.`
+      );
+    }
+
+    if (!json || typeof json !== 'object' || Array.isArray(json)) {
+      const looksLikeHtml = /^\s*<!doctype\s+html|^\s*<html/i.test(rawText);
+      if (looksLikeHtml) {
+        throw new Error(
+          `AI endpoint (${endpoint}) returned a web page instead of JSON. Check Vercel /api/(.*) routing to the Next.js service.`
+        );
+      }
+      throw new Error('AI scanner returned an empty or invalid response. Please retry or use manual entry.');
+    }
+
+    if (json.error) {
+      throw new Error(String(json.error));
+    }
+
     return json;
   };
 
