@@ -26,6 +26,8 @@ export function HomeView() {
     requests,
     donors,
     donations,
+    notifications,
+    statusHistory,
     certificates,
     auditLogs,
     updateCurrentUser,
@@ -36,6 +38,55 @@ export function HomeView() {
     enablePhoneAlerts,
     navigate,
   } = useBloodLink();
+
+  // Persistent cloud activity derived from Firestore-synced collections (never lost on refresh/update)
+  const recentActivity = React.useMemo(() => {
+    const items = [];
+    for (const log of auditLogs || []) {
+      items.push({
+        id: `aud_${log.id}`,
+        text: log.details,
+        timestamp: log.timestamp,
+      });
+    }
+    for (const r of requests || []) {
+      if (r.requesterId === currentUser.id) {
+        items.push({
+          id: `req_${r.id}`,
+          text: `Requested ${r.bloodGroup} (${r.unitsRequired}U) at ${r.hospitalName}`,
+          timestamp: r.createdAt,
+        });
+      }
+    }
+    for (const d of donations || []) {
+      if (d.donorId === currentUser.id || d.requesterId === currentUser.id) {
+        items.push({
+          id: `don_${d.id}`,
+          text: `${d.donorName} · ${d.status} at ${d.hospitalName}`,
+          timestamp: d.verifiedAt || d.completedAt || d.acceptedAt,
+        });
+      }
+    }
+    for (const n of notifications || []) {
+      items.push({
+        id: `not_${n.id}`,
+        text: n.title,
+        timestamp: n.createdAt,
+      });
+    }
+    for (const h of statusHistory || []) {
+      items.push({
+        id: `hist_${h.id}`,
+        text: `${h.status}: ${h.note}`,
+        timestamp: h.timestamp,
+      });
+    }
+    const seen = new Set();
+    return items
+      .filter((i) => i.timestamp && i.text && !seen.has(i.id) && seen.add(i.id))
+      .sort((a, b) => String(b.timestamp).localeCompare(String(a.timestamp)))
+      .slice(0, 5);
+  }, [auditLogs, requests, donations, notifications, statusHistory, currentUser.id]);
 
   const myDonor = donors.find((d) => d.userId === currentUser.id);
   const activeRequests = requests.filter(
@@ -418,17 +469,19 @@ export function HomeView() {
               Recent Activity
             </h2>
             <div className="space-y-2.5">
-              {auditLogs.length === 0 ? (
+              {recentActivity.length === 0 ? (
                 <p className="text-xs text-slate-500">
-                  Real-time request and donation updates will appear here.
+                  Your real-time Firestore requests, donations, and alerts appear here permanently.
                 </p>
               ) : (
-                auditLogs.slice(0, 3).map((log) => (
+                recentActivity.map((log) => (
                   <div key={log.id} className="text-xs border-l-2 border-[#D92332] pl-3">
-                    <p className="font-medium text-[#172033]">{log.details}</p>
+                    <p className="font-medium text-[#172033]">{log.text}</p>
                     <p className="text-[10px] text-slate-400 mt-0.5 flex items-center gap-1">
                       <Clock className="w-3 h-3" />
-                      {new Date(log.timestamp).toLocaleTimeString([], {
+                      {new Date(log.timestamp).toLocaleString([], {
+                        month: 'short',
+                        day: 'numeric',
                         hour: '2-digit',
                         minute: '2-digit',
                       })}
