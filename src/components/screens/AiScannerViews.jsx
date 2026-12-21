@@ -14,7 +14,11 @@ import {
 } from 'lucide-react';
 import { useBloodLink } from '../../context/BloodLinkContext';
 import { BLOOD_GROUPS, isValidBloodGroup } from '../../utils/compatibility';
-import { searchPlacesNominatim } from '../../utils/geo';
+import {
+  DEFAULT_EMERGENCY_RADIUS_KM,
+  isValidCoordinates,
+  searchPlacesNominatim,
+} from '../../utils/geo';
 import { compressImageToDataUrl } from '../../utils/imageCompress';
 import { parseBloodRequestText } from '../../utils/textRequestParser';
 import { StatusBadge } from '../ui/BloodLinkUi';
@@ -475,13 +479,12 @@ export function AiReviewView() {
     patientName: cleanExtracted(aiExtraction?.patient_name),
     bloodGroup: normalizeExtractedBg(aiExtraction?.blood_group),
     unitsRequired: Math.min(10, Math.max(1, Number(aiExtraction?.units_required) || 1)),
+    hospitalPlaceId: '',
     hospitalName: cleanExtracted(aiExtraction?.hospital_name),
     hospitalAddress: cleanExtracted(aiExtraction?.hospital_address),
-    city:
-      cleanExtracted(aiExtraction?.city) ||
-      (currentUser.city && currentUser.city !== 'Set Location' ? currentUser.city : ''),
-    lat: currentUser.lat ?? 17.4156,
-    lng: currentUser.lng ?? 78.4092,
+    city: cleanExtracted(aiExtraction?.city),
+    lat: null,
+    lng: null,
     reason: cleanExtracted(aiExtraction?.reason),
     requiredDate:
       cleanExtracted(aiExtraction?.required_date) || new Date().toISOString().slice(0, 10),
@@ -521,11 +524,14 @@ export function AiReviewView() {
         const top = results[0];
         setForm((prev) => ({
           ...prev,
+          hospitalPlaceId: top.id,
+          hospitalName: prev.hospitalName || top.name,
+          hospitalAddress: prev.hospitalAddress || top.address || top.displayName,
           lat: top.lat,
           lng: top.lng,
           city: prev.city || top.city,
         }));
-        showToast('Hospital Located on Map', top.displayName, 'success');
+        showToast('Hospital Located on Map', top.address || top.displayName, 'success');
       } else {
         showToast('Location Not Found', 'Try adding city name with hospital.', 'info');
       }
@@ -555,7 +561,17 @@ export function AiReviewView() {
       return;
     }
 
+    if (!isValidCoordinates(form.lat, form.lng)) {
+      showToast(
+        'Pin Hospital Location',
+        'Tap "Pin" beside City to verify the exact hospital coordinates on the map before continuing.',
+        'error'
+      );
+      return;
+    }
+
     setDraftRequest({
+      hospitalPlaceId: form.hospitalPlaceId || '',
       patientName: form.patientName.trim(),
       bloodGroup: form.bloodGroup,
       unitsRequired: Number(form.unitsRequired),
@@ -566,13 +582,15 @@ export function AiReviewView() {
       lng: form.lng,
       reason: form.reason.trim(),
       requiredDate: form.requiredDate,
-      requiredTime: form.requiredTime || 'ASAP',
+      requiredTime: form.requiredTime || '',
       urgency: form.urgency,
       contactName: form.contactName.trim() || currentUser.fullName,
       contactNumber: form.contactNumber.trim(),
       additionalInstructions: form.additionalInstructions.trim(),
+      radiusKm: DEFAULT_EMERGENCY_RADIUS_KM,
       sourceType: 'ai_scanner',
       uploadedImagePreview: uploadedScanPreview || null,
+      clientRequestId: `req_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
     });
     navigate('request-preview');
   };

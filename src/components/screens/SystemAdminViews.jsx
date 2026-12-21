@@ -121,8 +121,16 @@ export function NotificationCenterView() {
 }
 
 export function UserProfileView() {
-  const { currentUser, updateCurrentUser, switchRole, showToast } = useBloodLink();
+  const {
+    currentUser,
+    certificates,
+    updateCurrentUser,
+    switchRole,
+    navigate,
+    showToast,
+  } = useBloodLink();
   const profilePhotoRef = useRef(null);
+  const myCerts = certificates.filter((c) => c.donorId === currentUser.id);
 
   const handleProfilePhoto = async (file) => {
     if (!file) return;
@@ -253,14 +261,75 @@ export function UserProfileView() {
       >
         Save Profile
       </button>
+
+      {/* Profile -> My Certificates */}
+      <div className="pt-5 border-t border-gray-200 space-y-3">
+        <div className="flex items-center justify-between">
+          <h2 className="text-base font-extrabold text-[#172033]">
+            My Certificates ({myCerts.length})
+          </h2>
+          <button
+            type="button"
+            onClick={() => navigate('hero-profile')}
+            className="text-xs font-bold text-[#D92332] hover:underline"
+          >
+            Hero Profile
+          </button>
+        </div>
+        {myCerts.length === 0 ? (
+          <p className="text-xs text-slate-500">
+            Verified donation certificates appear here after a completed donation is verified.
+          </p>
+        ) : (
+          <div className="space-y-2.5">
+            {myCerts.map((cert) => (
+              <div
+                key={cert.id}
+                className="p-3.5 rounded-xl bg-[#F6F7F9] border border-gray-200 flex flex-wrap items-center justify-between gap-2 text-xs"
+              >
+                <div>
+                  <p className="font-bold text-[#172033]">{cert.certificateNumber}</p>
+                  <p className="text-slate-500">
+                    {cert.hospitalName} · {cert.donationDate} · {cert.bloodGroup}
+                  </p>
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => navigate('certificate-preview', { certId: cert.id })}
+                    className="px-3 py-1.5 rounded-lg bg-white border border-gray-200 font-bold"
+                  >
+                    Preview
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => navigate('certificate-download', { certId: cert.id })}
+                    className="px-3 py-1.5 rounded-lg bg-[#D92332] text-white font-bold"
+                  >
+                    PDF
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
 
 export function SettingsView() {
-  const { currentUser, detectUserLocation, requestAccountDeletion, showToast } =
-    useBloodLink();
-  const [pushOn, setPushOn] = useState(true);
+  const {
+    currentUser,
+    fcmStatus,
+    notificationPermission,
+    enablePhoneAlerts,
+    updateCurrentUser,
+    detectUserLocation,
+    requestAccountDeletion,
+    showToast,
+  } = useBloodLink();
+  const pushEnabled = currentUser.notificationsEnabled !== false;
 
   return (
     <div className="max-w-2xl mx-auto space-y-5">
@@ -269,22 +338,49 @@ export function SettingsView() {
       </h1>
 
       <div className="border border-gray-200 rounded-2xl bg-white p-6 space-y-4">
-        <h2 className="text-sm font-extrabold text-[#172033] flex items-center gap-2">
-          <Bell className="w-4 h-4 text-[#D92332]" />
-          Notification Preferences
-        </h2>
-        <label className="flex items-center justify-between text-xs">
-          <span>Emergency Push &amp; In-App Alerts</span>
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-sm font-extrabold text-[#172033] flex items-center gap-2">
+            <Bell className="w-4 h-4 text-[#D92332]" />
+            Notification Preferences (100 km Radius)
+          </h2>
+          <StatusBadge
+            label={
+              fcmStatus === 'registered'
+                ? 'FCM Push Active'
+                : fcmStatus === 'missing_vapid_key'
+                  ? 'VAPID Key Unset'
+                  : `Push: ${notificationPermission}`
+            }
+            tone={fcmStatus === 'registered' ? 'green' : 'amber'}
+          />
+        </div>
+        <label className="flex items-center justify-between text-xs cursor-pointer">
+          <span>Receive compatible emergency alerts within 100 km</span>
           <input
             type="checkbox"
-            checked={pushOn}
-            onChange={(e) => {
-              setPushOn(e.target.checked);
-              showToast('Updated', 'Notification preference saved.', 'info');
+            checked={pushEnabled}
+            onChange={async (e) => {
+              await updateCurrentUser({ notificationsEnabled: e.target.checked });
+              showToast(
+                'Updated',
+                e.target.checked
+                  ? 'Emergency alerts enabled.'
+                  : 'Opted out of emergency alerts.',
+                'info'
+              );
             }}
             className="w-4 h-4 accent-[#D92332]"
           />
         </label>
+        {notificationPermission !== 'granted' && notificationPermission !== 'unsupported' && (
+          <button
+            type="button"
+            onClick={enablePhoneAlerts}
+            className="px-4 py-2 rounded-xl bg-[#D92332] text-white text-xs font-bold"
+          >
+            Enable Device Push Notifications
+          </button>
+        )}
       </div>
 
       <div className="border border-gray-200 rounded-2xl bg-white p-6 space-y-4">

@@ -1,6 +1,93 @@
 /**
- * Geographic distance, ETA, browser GPS, and map embed helpers.
+ * Geographic distance, ETA, browser GPS, geohashing, and map embed helpers.
  */
+
+export const DEFAULT_EMERGENCY_RADIUS_KM = 100;
+
+const GEOHASH_BASE32 = '0123456789bcdefghjkmnpqrstuvwxyz';
+
+export function isValidCoordinates(lat, lng) {
+  return (
+    typeof lat === 'number' &&
+    typeof lng === 'number' &&
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lng >= -180 &&
+    lng <= 180 &&
+    !(lat === 0 && lng === 0)
+  );
+}
+
+/**
+ * Standard base32 Geohash encoder (zero external dependencies).
+ */
+export function encodeGeohash(lat, lng, precision = 9) {
+  if (!isValidCoordinates(lat, lng)) return '';
+  let latMin = -90;
+  let latMax = 90;
+  let lngMin = -180;
+  let lngMax = 180;
+  let isEven = true;
+  let bit = 0;
+  let ch = 0;
+  let hash = '';
+
+  while (hash.length < precision) {
+    if (isEven) {
+      const mid = (lngMin + lngMax) / 2;
+      if (lng >= mid) {
+        ch = (ch << 1) | 1;
+        lngMin = mid;
+      } else {
+        ch = ch << 1;
+        lngMax = mid;
+      }
+    } else {
+      const mid = (latMin + latMax) / 2;
+      if (lat >= mid) {
+        ch = (ch << 1) | 1;
+        latMin = mid;
+      } else {
+        ch = ch << 1;
+        latMax = mid;
+      }
+    }
+    isEven = !isEven;
+    bit += 1;
+    if (bit === 5) {
+      hash += GEOHASH_BASE32[ch];
+      bit = 0;
+      ch = 0;
+    }
+  }
+  return hash;
+}
+
+/**
+ * Generates covering geohash prefixes for a radius search (default 100 km).
+ * Always follow with exact Haversine filtering on candidate documents.
+ */
+export function getGeohashPrefixesForRadius(lat, lng, radiusKm = DEFAULT_EMERGENCY_RADIUS_KM) {
+  if (!isValidCoordinates(lat, lng)) return [];
+  const precision = radiusKm >= 80 ? 3 : 4;
+  const latDelta = radiusKm / 111.32;
+  const cosLat = Math.max(0.2, Math.cos((lat * Math.PI) / 180));
+  const lngDelta = radiusKm / (111.32 * cosLat);
+  const prefixes = new Set();
+  const steps = 4;
+
+  for (let i = -steps; i <= steps; i++) {
+    for (let j = -steps; j <= steps; j++) {
+      const sampleLat = Math.max(-89.9, Math.min(89.9, lat + (latDelta * i) / steps));
+      const sampleLng = Math.max(-179.9, Math.min(179.9, lng + (lngDelta * j) / steps));
+      const prefix = encodeGeohash(sampleLat, sampleLng, precision);
+      if (prefix) prefixes.add(prefix);
+    }
+  }
+  return Array.from(prefixes);
+}
 
 export function haversineDistanceKm(lat1, lng1, lat2, lng2) {
   if (

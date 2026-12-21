@@ -15,6 +15,8 @@ import {
   updateProfile,
 } from 'firebase/auth';
 import {
+  arrayRemove,
+  arrayUnion,
   collection,
   doc,
   getDoc,
@@ -202,6 +204,100 @@ export async function requestBrowserAlertPermission() {
   return Notification.requestPermission();
 }
 
+/**
+ * Registers a real Firebase Cloud Messaging web push token under private fcm_tokens/{uid}.
+ * Never claims success when VAPID key, Push API, or service worker is unavailable.
+ */
+export async function registerFcmDeviceToken(uid) {
+  if (!uid || !app || !db || typeof window === 'undefined') {
+    return { ok: false, status: 'uninitialized' };
+  }
+  const vapidKey = cleanEnv(import.meta.env?.VITE_FIREBASE_VAPID_KEY);
+  if (!vapidKey) {
+    return { ok: false, status: 'missing_vapid_key' };
+  }
+  if (!('Notification' in window) || !('serviceWorker' in navigator)) {
+    return { ok: false, status: 'unsupported' };
+  }
+  if (Notification.permission !== 'granted') {
+    return { ok: false, status: `permission_${Notification.permission}` };
+  }
+
+  try {
+    const { getMessaging, getToken, isSupported, onMessage } = await import('firebase/messaging');
+    const supported = await isSupported();
+    if (!supported) {
+      return { ok: false, status: 'messaging_unsupported' };
+    }
+    const swReg = await navigator.serviceWorker.register('/firebase-messaging-sw.js');
+    const messaging = getMessaging(app);
+    const token = await getToken(messaging, {
+      vapidKey,
+      serviceWorkerRegistration: swReg,
+    });
+    if (!token) {
+      return { ok: false, status: 'no_token_returned' };
+    }
+
+    await setDoc(
+      doc(db, 'fcm_tokens', uid),
+      {
+        tokens: arrayUnion(token),
+        updatedAt: new Date().toISOString(),
+        platform: /Android/i.test(navigator.userAgent) ? 'android_web' : 'web',
+      },
+      { merge: true }
+    );
+
+    return { ok: true, status: 'registered', token, messaging, onMessage };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 'error',
+      error: err instanceof Error ? err.message : 'Unable to register FCM token.',
+    };
+  }
+}
+
+export async function removeFcmDeviceToken(uid, token) {
+  if (!uid || !db || !token) return;
+  try {
+    await updateDoc(doc(db, 'fcm_tokens', uid), {
+      tokens: arrayRemove(token),
+      updatedAt: new Date().toISOString(),
+    });
+  } catch {
+    // Non-fatal cleanup error on sign-out / expired token
+  }
+}
+
+/**
+ * Uploads a verified donation PDF certificate to Firebase Storage.
+ * Returns { ok: true, downloadUrl, storagePath } or { ok: false, error }.
+ */
+export async function uploadCertificatePdfToStorage(donorId, certId, pdfBlob) {
+  if (!app || !donorId || !certId || !pdfBlob) {
+    return { ok: false, error: 'Missing Firebase app or certificate data.' };
+  }
+  try {
+    const { getDownloadURL, getStorage, ref, uploadBytes } = await import('firebase/storage');
+    const storage = getStorage(app);
+    const storagePath = `certificates/${donorId}/${certId}.pdf`;
+    const fileRef = ref(storage, storagePath);
+    await uploadBytes(fileRef, pdfBlob, {
+      contentType: 'application/pdf',
+      cacheControl: 'private, max-age=3600',
+    });
+    const downloadUrl = await getDownloadURL(fileRef);
+    return { ok: true, downloadUrl, storagePath };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Firebase Storage upload failed.',
+    };
+  }
+}
+
 export function triggerDeviceAlert(title, body) {
   if (typeof window === 'undefined' || !('Notification' in window)) return;
   if (Notification.permission !== 'granted') return;
@@ -226,6 +322,8 @@ export {
   app,
   auth,
   db,
+  arrayRemove,
+  arrayUnion,
   collection,
   doc,
   getDoc,

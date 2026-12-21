@@ -23,6 +23,7 @@ import {
   getBrowserLocation,
   hasGoogleMapsKey,
   haversineDistanceKm,
+  isValidCoordinates,
   searchPlacesNominatim,
 } from '../../utils/geo';
 import { DemoBanner, StatusBadge, UnitDots, UrgencyTag } from '../ui/BloodLinkUi';
@@ -116,6 +117,14 @@ export function ManualRequestView() {
       <form
         onSubmit={(e) => {
           e.preventDefault();
+          if (!isValidCoordinates(draftRequest.lat, draftRequest.lng)) {
+            showToast(
+              'Pin Hospital Location',
+              'Search and select a hospital on the map (or tap Use Current GPS only if you are at the hospital) before previewing.',
+              'error'
+            );
+            return;
+          }
           setDraftRequest((prev) => ({ ...prev, sourceType: 'manual' }));
           navigate('request-preview');
         }}
@@ -633,6 +642,11 @@ export function RequestDetailsView() {
 
   const units = requestUnits.filter((u) => u.requestId === req.id);
   const remaining = Math.max(req.unitsRequired - req.unitsArranged, 0);
+  const isCreator =
+    req.requesterId === currentUser.id || req.requestCreatorId === currentUser.id;
+  const acceptedDonations = donations.filter(
+    (d) => d.requestId === req.id && !d.cancelledAt
+  );
   const myDonation = donations.find(
     (d) => d.requestId === req.id && d.donorId === currentUser.id && !d.cancelledAt
   );
@@ -687,8 +701,70 @@ export function RequestDetailsView() {
         </p>
       </div>
 
+      {isCreator && (
+        <div className="p-4 rounded-2xl bg-[#F6F7F9] border border-gray-200 space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-xs font-extrabold uppercase tracking-wider text-[#172033]">
+              Accepted Donors ({acceptedDonations.length})
+            </h2>
+            {acceptedDonations.length > 0 && (
+              <button
+                type="button"
+                onClick={() => navigate('requester-tracking')}
+                className="text-xs font-bold text-[#D92332] hover:underline"
+              >
+                Open Live Map
+              </button>
+            )}
+          </div>
+          {acceptedDonations.length === 0 ? (
+            <p className="text-xs text-slate-500">
+              No donor has accepted yet. Eligible donors within {req.radiusKm || 100} km are alerted in real time.
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {acceptedDonations.map((don) => (
+                <div
+                  key={don.id}
+                  className="p-3 rounded-xl bg-white border border-gray-200 flex flex-wrap items-center justify-between gap-2 text-xs"
+                >
+                  <div>
+                    <p className="font-bold text-[#172033]">
+                      {don.donorName} ({don.donorBloodGroup})
+                    </p>
+                    <p className="text-slate-500">
+                      Status: <strong>{don.status}</strong> · {don.donorPhoneMasked}
+                    </p>
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => navigate('requester-tracking', { donationId: don.id })}
+                      className="px-3 py-1.5 rounded-lg bg-[#172033] text-white font-bold"
+                    >
+                      Track
+                    </button>
+                    {don.status === 'Donation Completed' && (
+                      <button
+                        type="button"
+                        onClick={() => navigate('donation-verification', { donationId: don.id })}
+                        className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white font-bold"
+                      >
+                        Verify
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       <div className="flex justify-end gap-2">
-        {myDonation ? (
+        {isCreator ? (
+          <StatusBadge label="Your Blood Request (Cannot Self-Accept)" tone="neutral" />
+        ) : myDonation ? (
           <button
             onClick={() => navigate('donor-tracking', { donationId: myDonation.id })}
             className="px-5 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold inline-flex items-center gap-1.5"
@@ -732,7 +808,37 @@ export function DonorAcceptanceView() {
     );
   }
   const remaining = Math.max(req.unitsRequired - req.unitsArranged, 0);
+  const isCreator =
+    req.requesterId === currentUser.id || req.requestCreatorId === currentUser.id;
   const compatible = isDonorCompatible(currentUser.bloodGroup, req.bloodGroup);
+
+  if (isCreator) {
+    return (
+      <div className="max-w-lg mx-auto border border-gray-200 rounded-3xl bg-white p-8 text-center space-y-4">
+        <AlertTriangle className="w-10 h-10 text-[#D92332] mx-auto" />
+        <h1 className="text-xl font-extrabold text-[#172033]">
+          Cannot Accept Your Own Request
+        </h1>
+        <p className="text-xs text-slate-600">
+          For donor safety and verification integrity, request creators cannot reserve a unit slot on their own blood request.
+        </p>
+        <div className="flex justify-center gap-2">
+          <button
+            onClick={() => navigate('requester-tracking')}
+            className="px-4 py-2.5 rounded-xl bg-[#172033] text-white text-xs font-bold"
+          >
+            View Accepted Donors
+          </button>
+          <button
+            onClick={() => navigate('active-requests')}
+            className="px-4 py-2.5 rounded-xl border border-gray-200 text-xs font-bold"
+          >
+            Back to Requests
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="max-w-xl mx-auto border border-gray-200 rounded-3xl bg-white p-6 space-y-5">

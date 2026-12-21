@@ -14,7 +14,7 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.role == 'admin';
     }
 
-    // Users: signed-in users can read/manage their own profile; cannot self-promote to admin
+    // Users: private profile scoped strictly to owner or admin (no self-promotion to admin)
     match /users/{userId} {
       allow read: if isOwner(userId) || isAdmin();
       allow create: if isOwner(userId)
@@ -24,39 +24,57 @@ service cloud.firestore {
         && request.resource.data.activeRole in ['donor', 'requester']) || isAdmin();
     }
 
+    // Private FCM device tokens: strictly scoped to owner (Cloud Functions Admin SDK reads them server-side)
+    match /fcm_tokens/{userId} {
+      allow read, create, update, delete: if isOwner(userId);
+    }
+
     // Donor public summary (never store raw phone numbers in this collection)
     match /donors/{userId} {
       allow read: if isSignedIn();
       allow create, update: if isOwner(userId) || isAdmin();
     }
 
-    // Blood requests: all authenticated users can read active broadcasts and create requests
+    // Blood requests: all authenticated users can read active broadcasts; creator owns creation & cancellation
     match /blood_requests/{requestId} {
       allow read: if isSignedIn();
       allow create: if isSignedIn()
-        && request.resource.data.requesterId == request.auth.uid;
+        && request.resource.data.requesterId == request.auth.uid
+        && (!('requestCreatorId' in request.resource.data)
+            || request.resource.data.requestCreatorId == request.auth.uid);
       allow update: if isSignedIn() && (
         resource.data.requesterId == request.auth.uid
         || isAdmin()
-        || request.resource.data.diff(resource.data).affectedKeys()
-             .hasOnly(['unitsArranged', 'status', 'updatedAt'])
+        || (
+          resource.data.requesterId != request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['unitsArranged', 'status', 'updatedAt'])
+        )
       );
     }
 
-    // Request units: atomic slot reservation by signed-in donors
+    // Request units: atomic slot reservation — blocks creator self-acceptance at the database layer
     match /request_units/{unitId} {
       allow read: if isSignedIn();
       allow create: if isSignedIn();
       allow update: if isSignedIn() && (
-        (resource.data.status == 'open'
+        (
+          resource.data.status == 'open'
           && request.resource.data.status == 'reserved'
-          && request.resource.data.reservedByDonorId == request.auth.uid)
+          && request.resource.data.reservedByDonorId == request.auth.uid
+          && (!('requestCreatorId' in resource.data) || resource.data.requestCreatorId != request.auth.uid)
+        )
         || (resource.data.reservedByDonorId == request.auth.uid)
+        || (
+          exists(/databases/$(database)/documents/blood_requests/$(resource.data.requestId))
+          && get(/databases/$(database)/documents/blood_requests/$(resource.data.requestId)).data.requesterId == request.auth.uid
+        )
         || isAdmin()
       );
     }
 
-    // Donations: strictly scoped to the assigned donor, requester, or admin
+    // Donations: strictly scoped to assigned donor, request creator, or admin.
+    // Self-acceptance (donorId == requesterId) is HARD-BLOCKED here.
     match /donations/{donationId} {
       allow read: if isSignedIn() && (
         resource.data.donorId == request.auth.uid
@@ -64,11 +82,16 @@ service cloud.firestore {
         || isAdmin()
       );
       allow create: if isSignedIn()
-        && request.resource.data.donorId == request.auth.uid;
+        && request.resource.data.donorId == request.auth.uid
+        && request.resource.data.requesterId != request.auth.uid
+        && request.resource.data.status == 'Donor Accepted'
+        && request.resource.data.verificationState == 'Pending';
       allow update: if isSignedIn() && (
-        (resource.data.donorId == request.auth.uid
+        (
+          resource.data.donorId == request.auth.uid
           && request.resource.data.verificationState == resource.data.verificationState
-          && request.resource.data.status != 'Verified')
+          && request.resource.data.status != 'Verified'
+        )
         || resource.data.requesterId == request.auth.uid
         || isAdmin()
       );
@@ -76,39 +99,67 @@ service cloud.firestore {
 
     // Status timeline: participant read/append
     match /status_history/{entryId} {
-      allow read: if isSignedIn();
-      allow create: if isSignedIn();
+      allow read, create: if isSignedIn();
     }
 
-    // Consent-gated live location sessions
+    // Consent-gated live location sessions: STRICTLY readable ONLY by donor, request creator, or admin!
     match /location_sessions/{sessionId} {
       allow read: if isSignedIn() && (
         resource.data.donorId == request.auth.uid
-        || (resource.data.consentGranted == true && resource.data.isActive == true)
+        || resource.data.requesterId == request.auth.uid
         || isAdmin()
       );
-      allow create, update: if isSignedIn()
-        && request.resource.data.donorId == request.auth.uid;
+      allow create: if isSignedIn()
+        && request.resource.data.donorId == request.auth.uid
+        && request.resource.data.requesterId != request.auth.uid;
+      allow update: if isSignedIn() && (
+        resource.data.donorId == request.auth.uid
+        || (resource.data.requesterId == request.auth.uid
+            && request.resource.data.isActive == false)
+        || isAdmin()
+      );
     }
 
-    // Notifications: any signed-in requester can dispatch alerts; only recipient reads/marks read
+    // Notifications: recipient reads/marks read; signed-in actors & Cloud Functions create structured alerts
     match /notifications/{notifId} {
       allow read, update: if isSignedIn()
         && resource.data.recipientUserId == request.auth.uid;
-      allow create: if isSignedIn();
+      allow create: if isSignedIn()
+        && request.resource.data.recipientUserId is string
+        && request.resource.data.recipientUserId != request.auth.uid;
     }
 
-    // Verifications & Certificates: requester/admin verification only
+    // Verifications: scoped to donor, request creator, or admin
     match /verifications/{verId} {
-      allow read: if isSignedIn();
-      allow create, update: if isSignedIn();
+      allow read: if isSignedIn() && (
+        resource.data.donorId == request.auth.uid
+        || resource.data.requesterId == request.auth.uid
+        || isAdmin()
+      );
+      allow create: if isSignedIn();
+      allow update: if isSignedIn() && (
+        resource.data.requesterId == request.auth.uid
+        || isAdmin()
+      );
     }
 
+    // Certificates: ONLY readable by donor UID or admin; ONLY creatable by request creator (verifier) or admin
+    // after the matching donation is completed and NOT by the donor self-issuing.
     match /certificates/{certId} {
       allow read: if isSignedIn() && (
         resource.data.donorId == request.auth.uid || isAdmin()
       );
-      allow create: if isSignedIn();
+      allow create: if isSignedIn() && (
+        isAdmin()
+        || (
+          request.resource.data.donorId != request.auth.uid
+          && exists(/databases/$(database)/documents/donations/$(request.resource.data.donationId))
+          && get(/databases/$(database)/documents/donations/$(request.resource.data.donationId)).data.requesterId == request.auth.uid
+          && get(/databases/$(database)/documents/donations/$(request.resource.data.donationId)).data.donorId == request.resource.data.donorId
+          && get(/databases/$(database)/documents/donations/$(request.resource.data.donationId)).data.status in ['Donation Completed', 'Verified']
+        )
+      );
+      allow update: if isAdmin();
     }
 
     match /audit_logs/{logId} {

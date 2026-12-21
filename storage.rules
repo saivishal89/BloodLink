@@ -1,0 +1,22 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && request.auth.token.role == 'admin';
+    }
+
+    // Verified donation PDF certificates scoped strictly to the donor UID (or admin)
+    match /certificates/{donorId}/{fileName} {
+      allow read: if isSignedIn() && (request.auth.uid == donorId || isAdmin());
+      allow write: if isSignedIn()
+        && request.resource.size > 0
+        && request.resource.size < 2 * 1024 * 1024
+        && request.resource.contentType == 'application/pdf';
+    }
+  }
+}

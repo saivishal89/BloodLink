@@ -20,8 +20,9 @@ import { DemoBanner, StatusBadge } from '../ui/BloodLinkUi';
 function ZomatoLiveMapCard({
   donation,
   session,
+  onStartJourney,
+  onStopSharing,
   onSyncGps,
-  onToggleConsent,
   showControls,
 }) {
   const stepIdx = Math.max(DONATION_TIMELINE_STEPS.indexOf(donation.status), 0);
@@ -29,15 +30,23 @@ function ZomatoLiveMapCard({
     ((stepIdx + 1) / DONATION_TIMELINE_STEPS.length) * 100
   );
 
-  const mapLat =
-    session?.consentGranted && typeof session?.currentLat === 'number'
-      ? session.currentLat
-      : donation.hospitalLat;
-  const mapLng =
-    session?.consentGranted && typeof session?.currentLng === 'number'
-      ? session.currentLng
-      : donation.hospitalLng;
+  const hasLiveCoords =
+    Boolean(session?.consentGranted) &&
+    typeof session?.currentLat === 'number' &&
+    typeof session?.currentLng === 'number';
+  const mapLat = hasLiveCoords ? session.currentLat : donation.hospitalLat;
+  const mapLng = hasLiveCoords ? session.currentLng : donation.hospitalLng;
   const osmUrl = buildOsmEmbedUrl(mapLat, mapLng, 0.018);
+
+  const lastUpdatedMs = session?.lastUpdatedAt ? Date.parse(session.lastUpdatedAt) : 0;
+  const isStale = lastUpdatedMs > 0 && Date.now() - lastUpdatedMs > 60_000;
+  const lastUpdatedLabel = session?.lastUpdatedAt
+    ? new Date(session.lastUpdatedAt).toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      })
+    : null;
 
   return (
     <div className="relative rounded-3xl overflow-hidden border border-gray-200 bg-slate-100">
@@ -91,11 +100,18 @@ function ZomatoLiveMapCard({
             <h2 className="text-lg font-extrabold text-[#172033]">
               {donation.status === 'Donation Completed' || donation.status === 'Verified'
                 ? `Completed at ${donation.hospitalName}`
-                : `ETA ~${session?.etaMinutes ?? 10} mins · ${
-                    session?.distanceRemainingKm ?? 2.8
-                  } km away`}
+                : hasLiveCoords && session?.distanceRemainingKm !== null && session?.distanceRemainingKm !== undefined
+                  ? `ETA ~${session?.etaMinutes ?? '—'} mins · ${session.distanceRemainingKm} km away`
+                  : `Hospital: ${donation.hospitalName}`}
             </h2>
             <p className="text-xs text-slate-500">{donation.hospitalAddress}</p>
+            <p className="text-[11px] font-semibold mt-1 text-slate-500">
+              {hasLiveCoords
+                ? `Live tracking ${isStale ? '(stale signal)' : 'active'}${lastUpdatedLabel ? ` · Updated ${lastUpdatedLabel}` : ''}`
+                : session?.trackingStatus === 'denied'
+                  ? 'Live location unavailable: GPS permission denied.'
+                  : 'Live donor location not shared yet (showing hospital destination pin).'}
+            </p>
           </div>
 
           <a
@@ -126,23 +142,35 @@ function ZomatoLiveMapCard({
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
             <div className="flex items-center gap-2 text-xs text-slate-600">
               <LocateFixed className="w-4 h-4 text-[#D92332]" />
-              <span>Explicit consent required; stops automatically at completion.</span>
+              <span>Explicit consent required; stops automatically at completion or cancellation.</span>
             </div>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={onSyncGps}
-                className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
-              >
-                Share Live Browser GPS
-              </button>
-              <button
-                type="button"
-                onClick={onToggleConsent}
-                className="px-3.5 py-2 rounded-xl border border-gray-200 bg-[#F6F7F9] text-xs font-bold text-[#172033]"
-              >
-                {session?.consentGranted ? 'Stop Sharing' : 'Enable Consent'}
-              </button>
+            <div className="flex flex-wrap gap-2">
+              {session?.consentGranted && session?.isActive ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={onSyncGps}
+                    className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
+                  >
+                    Refresh GPS
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onStopSharing}
+                    className="px-3.5 py-2 rounded-xl border border-gray-200 bg-[#F6F7F9] text-xs font-bold text-[#172033]"
+                  >
+                    Stop Sharing
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onStartJourney}
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
+                >
+                  Start Journey (Live GPS)
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -160,7 +188,8 @@ export function DonorLiveTrackingView() {
     advanceDonationStatus,
     cancelDonationAssignment,
     reportDonationIssue,
-    toggleLocationConsent,
+    startLiveJourneyTracking,
+    stopLiveJourneyTracking,
     syncDonationLiveGps,
     navigate,
   } = useBloodLink();
@@ -217,8 +246,9 @@ export function DonorLiveTrackingView() {
           <ZomatoLiveMapCard
             donation={donation}
             session={session}
+            onStartJourney={() => startLiveJourneyTracking(donation.id)}
+            onStopSharing={() => stopLiveJourneyTracking(donation.id, 'stopped')}
             onSyncGps={() => syncDonationLiveGps(donation.id)}
-            onToggleConsent={() => toggleLocationConsent(donation.id)}
             showControls
           />
 
@@ -356,8 +386,12 @@ export function DonorLiveTrackingView() {
 }
 
 export function RequesterLiveTrackingView() {
-  const { donations, locationSessions, requests, navigate } = useBloodLink();
-  const active = donations.filter((d) => !d.cancelledAt);
+  const { currentUser, donations, locationSessions, requests, navigate } = useBloodLink();
+  const active = donations.filter(
+    (d) =>
+      !d.cancelledAt &&
+      (d.requesterId === currentUser.id || currentUser.activeRole === 'admin')
+  );
 
   return (
     <div className="space-y-5">
@@ -370,8 +404,24 @@ export function RequesterLiveTrackingView() {
         </p>
       </div>
 
-      <div className="space-y-6">
-        {active.map((don) => {
+      {active.length === 0 ? (
+        <div className="border border-gray-200 rounded-3xl bg-white p-8 text-center space-y-3">
+          <h2 className="text-base font-extrabold text-[#172033]">
+            No Donors Accepted Yet
+          </h2>
+          <p className="text-xs text-slate-500">
+            Once a compatible donor accepts one of your requests, their live journey and verification controls appear here.
+          </p>
+          <button
+            onClick={() => navigate('active-requests')}
+            className="px-4 py-2.5 rounded-xl bg-[#D92332] text-white text-xs font-bold"
+          >
+            View Active Requests
+          </button>
+        </div>
+      ) : (
+        <div className="space-y-6">
+          {active.map((don) => {
           const session = locationSessions.find((l) => l.donationId === don.id);
           const parentReq = requests.find((r) => r.id === don.requestId);
           return (
@@ -413,7 +463,8 @@ export function RequesterLiveTrackingView() {
             </div>
           );
         })}
-      </div>
+        </div>
+      )}
     </div>
   );
 }

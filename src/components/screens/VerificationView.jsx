@@ -3,26 +3,44 @@ import { useBloodLink } from '../../context/BloodLinkContext';
 import { StatusBadge } from '../ui/BloodLinkUi';
 
 export function DonationVerificationView() {
-  const { donations, verifications, selectedDonationId, verifyDonation, navigate } =
-    useBloodLink();
+  const {
+    currentUser,
+    donations,
+    verifications,
+    selectedDonationId,
+    verifyDonation,
+    navigate,
+  } = useBloodLink();
 
   const targetDonation =
     donations.find(
       (d) => d.id === selectedDonationId && d.status === 'Donation Completed'
     ) ||
-    donations.find((d) => d.status === 'Donation Completed') ||
+    donations.find(
+      (d) =>
+        d.status === 'Donation Completed' &&
+        (d.requesterId === currentUser.id || currentUser.activeRole === 'admin')
+    ) ||
+    donations.find((d) => d.id === selectedDonationId) ||
     donations[0];
 
   const existing = verifications.find((v) => v.donationId === targetDonation?.id);
+  const canVerify =
+    targetDonation &&
+    (currentUser.activeRole === 'admin' ||
+      (targetDonation.requesterId === currentUser.id &&
+        targetDonation.donorId !== currentUser.id));
 
   const [verifierName, setVerifierName] = useState(
-    existing?.authorizedVerifier || 'Dr. Meera Nair (Apollo Blood Bank)'
+    existing?.authorizedVerifier && !existing.authorizedVerifier.startsWith('Pending')
+      ? existing.authorizedVerifier
+      : currentUser.fullName || ''
   );
   const [referenceId, setReferenceId] = useState(
-    existing?.donationReference || 'APL-BB-8842'
+    existing?.donationReference || ''
   );
   const [notes, setNotes] = useState(
-    existing?.notes || 'Confirmed 350ml voluntary whole blood donation.'
+    existing?.notes || ''
   );
 
   if (!targetDonation) {
@@ -103,6 +121,12 @@ export function DonationVerificationView() {
         />
       </div>
 
+      {!canVerify && (
+        <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-900">
+          Only the blood request creator or an authorized administrator can verify donation completion and issue a certificate.
+        </div>
+      )}
+
       <div className="flex flex-wrap gap-2.5 pt-2">
         {[
           { state: 'Approved', label: 'Approve & Issue Certificate', cls: 'bg-emerald-600 text-white' },
@@ -112,8 +136,9 @@ export function DonationVerificationView() {
           <button
             key={btn.state}
             type="button"
-            onClick={() => {
-              verifyDonation(
+            disabled={!canVerify}
+            onClick={async () => {
+              await verifyDonation(
                 targetDonation.id,
                 btn.state,
                 verifierName,
@@ -122,7 +147,7 @@ export function DonationVerificationView() {
               );
               if (btn.state === 'Approved') navigate('certificate-preview');
             }}
-            className={`px-4 py-2.5 rounded-xl text-xs font-bold ${btn.cls}`}
+            className={`px-4 py-2.5 rounded-xl text-xs font-bold disabled:opacity-50 ${btn.cls}`}
           >
             {btn.label}
           </button>

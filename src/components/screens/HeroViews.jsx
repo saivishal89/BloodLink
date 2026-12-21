@@ -651,10 +651,14 @@ export function CertificateDownloadView() {
       <div className="flex flex-wrap justify-center gap-3">
         <button
           onClick={() => {
-            downloadCertificatePdf(cert);
+            if (cert.downloadUrl) {
+              window.open(cert.downloadUrl, '_blank', 'noopener,noreferrer');
+            } else {
+              downloadCertificatePdf(cert);
+            }
             showToast(
               'PDF Downloaded',
-              `${cert.certificateNumber}-BloodLink-Certificate.pdf saved.`,
+              `${cert.certificateNumber}-BloodLink-Certificate.pdf ready.`,
               'success'
             );
           }}
@@ -664,9 +668,29 @@ export function CertificateDownloadView() {
           Download PDF
         </button>
         <button
-          onClick={() =>
-            showToast('Share Link Copied', `Copied link for ${cert.certificateNumber}`, 'info')
-          }
+          onClick={async () => {
+            const shareText = `BloodLink Verified Donation Certificate (${cert.certificateNumber}) — ${cert.donorName} (${cert.bloodGroup}) at ${cert.hospitalName} on ${cert.donationDate}.`;
+            if (navigator.share) {
+              try {
+                await navigator.share({
+                  title: 'BloodLink Hero Certificate',
+                  text: shareText,
+                  ...(cert.downloadUrl ? { url: cert.downloadUrl } : {}),
+                });
+                return;
+              } catch {
+                // fall back to clipboard copy
+              }
+            }
+            try {
+              await navigator.clipboard?.writeText(
+                cert.downloadUrl ? `${shareText} ${cert.downloadUrl}` : shareText
+              );
+              showToast('Certificate Details Copied', `Copied details for ${cert.certificateNumber}.`, 'info');
+            } catch {
+              showToast('Share Unavailable', shareText, 'info');
+            }
+          }}
           className="px-4 py-3 rounded-xl border border-gray-200 bg-[#F6F7F9] text-xs font-bold inline-flex items-center gap-1.5"
         >
           <Share2 className="w-4 h-4" />

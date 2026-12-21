@@ -15,11 +15,15 @@ import {
 } from '../data/masterSeed';
 import { isDonorCompatible } from '../utils/compatibility';
 import {
+  DEFAULT_EMERGENCY_RADIUS_KM,
+  encodeGeohash,
   estimateEtaMinutes,
   getBrowserLocation,
   haversineDistanceKm,
+  isValidCoordinates,
 } from '../utils/geo';
 import { logger } from '../utils/logger';
+import { buildCertificatePdfBlob } from '../utils/pdfCertificate';
 import { sanitizePhone, sanitizeText } from '../utils/sanitize';
 import {
   collection,
@@ -31,6 +35,8 @@ import {
   mapFirebaseAuthError,
   onSnapshot,
   query,
+  registerFcmDeviceToken,
+  removeFcmDeviceToken,
   requestBrowserAlertPermission,
   resetUserPassword,
   runTransaction,
@@ -42,6 +48,7 @@ import {
   subscribeToAuthState,
   triggerDeviceAlert,
   updateDoc,
+  uploadCertificatePdfToStorage,
   where,
   writeBatch,
 } from '../lib/firebase';
@@ -60,8 +67,11 @@ const EMPTY_CURRENT_USER = {
   activeRole: 'donor',
   canActAsBoth: true,
   locationPermissionGranted: false,
+  notificationsEnabled: true,
   lat: null,
   lng: null,
+  geohash: '',
+  geohash3: '',
   accountStatus: 'active',
   profileCompleted: false,
 };
@@ -71,18 +81,20 @@ function makeDefaultDraft(user) {
     patientName: '',
     bloodGroup: 'B+',
     unitsRequired: 1,
+    hospitalPlaceId: '',
     hospitalName: '',
     hospitalAddress: '',
     city: user?.city && user.city !== 'Set Location' ? user.city : '',
-    lat: user?.lat ?? 17.4156,
-    lng: user?.lng ?? 78.4092,
+    lat: null,
+    lng: null,
     reason: '',
     requiredDate: new Date().toISOString().slice(0, 10),
-    requiredTime: '18:00',
+    requiredTime: '',
     urgency: 'urgent',
     contactName: user?.fullName && user.fullName !== 'BloodLink User' ? user.fullName : '',
     contactNumber: user?.mobileNumber || '',
     additionalInstructions: '',
+    radiusKm: DEFAULT_EMERGENCY_RADIUS_KM,
     sourceType: 'manual',
     uploadedImagePreview: null,
     clientRequestId: `req_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -197,10 +209,18 @@ export function BloodLinkProvider({ children }) {
   const seenNotifIdsRef = useRef(new Set());
   const notifBootstrappedRef = useRef(false);
   const publishingRef = useRef(false);
+  const fcmTokenRef = useRef('');
+  const gpsWatchRef = useRef(null);
+  const lastGpsWriteRef = useRef({ ts: 0, lat: null, lng: null });
+  const [fcmStatus, setFcmStatus] = useState('unregistered');
 
   useEffect(() => {
     return () => {
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      if (gpsWatchRef.current !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
+        navigator.geolocation.clearWatch(gpsWatchRef.current);
+        gpsWatchRef.current = null;
+      }
     };
   }, []);
 
@@ -575,9 +595,9 @@ export function BloodLinkProvider({ children }) {
       );
 
       let myLocs = [];
-      let activeLocs = [];
+      let requesterLocs = [];
       const mergeLocs = () => {
-        const list = [...myLocs, ...activeLocs];
+        const list = [...myLocs, ...requesterLocs];
         if (list.length > 0) {
           setLocationSessions((prev) => mergeById(prev, list));
         }
@@ -596,27 +616,63 @@ export function BloodLinkProvider({ children }) {
 
       unsubscribers.push(
         onSnapshot(
-          query(collection(db, 'location_sessions'), where('isActive', '==', true)),
+          query(collection(db, 'location_sessions'), where('requesterId', '==', user.uid)),
           (snap) => {
-            activeLocs = snap.docs.map((d) => ({ ...d.data(), id: d.id }));
+            requesterLocs = snap.docs.map((d) => ({ ...d.data(), id: d.id }));
             mergeLocs();
           },
-          handleSnapError('location_active')
+          handleSnapError('location_requester')
+        )
+      );
+
+      let donorVerifications = [];
+      let requesterVerifications = [];
+      const mergeVerifications = () => {
+        const list = [...donorVerifications, ...requesterVerifications];
+        if (list.length > 0) {
+          setVerifications((prev) => sortByIsoDesc(mergeById(prev, list), 'updatedAt'));
+        }
+      };
+
+      unsubscribers.push(
+        onSnapshot(
+          query(collection(db, 'verifications'), where('donorId', '==', user.uid)),
+          (snap) => {
+            donorVerifications = snap.docs.map((d) => ({ ...d.data(), id: d.id }));
+            mergeVerifications();
+          },
+          handleSnapError('verifications_donor')
         )
       );
 
       unsubscribers.push(
         onSnapshot(
-          collection(db, 'verifications'),
+          query(collection(db, 'verifications'), where('requesterId', '==', user.uid)),
           (snap) => {
-            const list = snap.docs.map((d) => ({ ...d.data(), id: d.id }));
-            if (list.length > 0) {
-              setVerifications((prev) => sortByIsoDesc(mergeById(prev, list), 'updatedAt'));
-            }
+            requesterVerifications = snap.docs.map((d) => ({ ...d.data(), id: d.id }));
+            mergeVerifications();
           },
-          handleSnapError('verifications')
+          handleSnapError('verifications_requester')
         )
       );
+
+      // Register real FCM token if browser permission is already granted
+      if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+        registerFcmDeviceToken(user.uid).then((res) => {
+          setFcmStatus(res.status);
+          if (res.ok && res.token) {
+            fcmTokenRef.current = res.token;
+          }
+          if (res.ok && res.messaging && res.onMessage) {
+            const unsubMsg = res.onMessage(res.messaging, (payload) => {
+              const title = payload?.notification?.title || 'BloodLink Emergency';
+              const body = payload?.notification?.body || 'Open BloodLink to view details.';
+              showToast(title, body, 'info');
+            });
+            unsubscribers.push(unsubMsg);
+          }
+        });
+      }
 
       unsubscribers.push(
         onSnapshot(
@@ -779,6 +835,9 @@ export function BloodLinkProvider({ children }) {
 
     if (liveMode && (nextSnapshot?.id || firebaseUser?.uid)) {
       const uid = nextSnapshot?.id || firebaseUser.uid;
+      const hasCoords = isValidCoordinates(nextSnapshot?.lat, nextSnapshot?.lng);
+      const geohash = hasCoords ? encodeGeohash(nextSnapshot.lat, nextSnapshot.lng, 9) : '';
+      const geohash3 = geohash ? geohash.slice(0, 3) : '';
       const donorPatch = {
         id: uid,
         userId: uid,
@@ -786,18 +845,26 @@ export function BloodLinkProvider({ children }) {
         bloodGroup: nextSnapshot?.bloodGroup || currentUser.bloodGroup,
         city: nextSnapshot?.city || currentUser.city,
         serviceArea: nextSnapshot?.preferredServiceArea || currentUser.preferredServiceArea,
+        notificationsEnabled: nextSnapshot?.notificationsEnabled !== false,
         ...(typeof nextSnapshot?.photoUrl === 'string' && nextSnapshot.photoUrl.length <= 60_000
           ? { photoUrl: nextSnapshot.photoUrl }
           : {}),
-        ...(typeof nextSnapshot?.lat === 'number' ? { lat: nextSnapshot.lat } : {}),
-        ...(typeof nextSnapshot?.lng === 'number' ? { lng: nextSnapshot.lng } : {}),
+        ...(hasCoords ? { lat: nextSnapshot.lat, lng: nextSnapshot.lng, geohash, geohash3 } : {}),
         updatedAt: nowIso,
       };
       postRelayStore({ donors: [donorPatch] });
       if (db) {
         Promise.allSettled([
           withTimeout(
-            setDoc(doc(db, 'users', uid), { ...safePatch, updatedAt: nowIso }, { merge: true }),
+            setDoc(
+              doc(db, 'users', uid),
+              {
+                ...safePatch,
+                ...(hasCoords ? { geohash, geohash3 } : {}),
+                updatedAt: nowIso,
+              },
+              { merge: true }
+            ),
             5000,
             'User update'
           ),
@@ -877,9 +944,30 @@ export function BloodLinkProvider({ children }) {
     const res = await requestBrowserAlertPermission();
     setNotificationPermission(res);
     if (res === 'granted') {
+      if (liveMode && firebaseUser?.uid) {
+        const fcmRes = await registerFcmDeviceToken(firebaseUser.uid);
+        setFcmStatus(fcmRes.status);
+        if (fcmRes.ok && fcmRes.token) {
+          fcmTokenRef.current = fcmRes.token;
+          showToast(
+            'Push Notifications Enabled',
+            'FCM device token registered for 100 KM emergency alerts.',
+            'success'
+          );
+          return;
+        }
+        showToast(
+          'In-App Alerts Enabled',
+          fcmRes.status === 'missing_vapid_key'
+            ? 'Browser alerts enabled. Add VITE_FIREBASE_VAPID_KEY for background FCM push.'
+            : `Browser alerts enabled (FCM status: ${fcmRes.status}).`,
+          'info'
+        );
+        return;
+      }
       showToast(
         'Emergency Alerts Enabled',
-        'You will receive live alerts whenever someone posts a blood request.',
+        'You will receive live in-app alerts whenever a compatible request is posted.',
         'success'
       );
     } else if (res === 'denied') {
@@ -903,27 +991,46 @@ export function BloodLinkProvider({ children }) {
       showToast('Session Expired', 'Please sign in again before broadcasting a request.', 'error');
       return null;
     }
+    if (!isValidCoordinates(draftRequest.lat, draftRequest.lng)) {
+      showToast(
+        'Hospital Location Required',
+        'Select a verified hospital from Map Search or pin the hospital coordinates first. Your personal location is never substituted.',
+        'error'
+      );
+      return null;
+    }
 
     publishingRef.current = true;
     try {
       const safeUnits = Math.min(10, Math.max(1, Math.round(Number(draftRequest.unitsRequired) || 1)));
-      // Reuse stable clientRequestId so retrying after a slow ACK is idempotent
       const reqId = draftRequest.clientRequestId || `req_${Date.now()}`;
       const nowIso = new Date().toISOString();
+      const radiusKm = Number(draftRequest.radiusKm) || DEFAULT_EMERGENCY_RADIUS_KM;
+      const hospitalLat = Number(draftRequest.lat);
+      const hospitalLng = Number(draftRequest.lng);
+      const geohash = encodeGeohash(hospitalLat, hospitalLng, 9);
+      const geohash3 = geohash ? geohash.slice(0, 3) : '';
 
       const newReq = {
         id: reqId,
+        requestCreatorId: currentUser.id,
         requesterId: currentUser.id,
         requesterName: currentUser.fullName,
         patientName: sanitizeText(draftRequest.patientName, 120) || 'Patient',
         bloodGroup: draftRequest.bloodGroup,
         unitsRequired: safeUnits,
         unitsArranged: 0,
+        hospitalPlaceId: sanitizeText(draftRequest.hospitalPlaceId, 120),
         hospitalName: sanitizeText(draftRequest.hospitalName, 180) || 'Hospital',
         hospitalAddress: sanitizeText(draftRequest.hospitalAddress, 240),
-        city: sanitizeText(draftRequest.city, 80) || currentUser.city,
-        lat: typeof draftRequest.lat === 'number' ? draftRequest.lat : 17.4156,
-        lng: typeof draftRequest.lng === 'number' ? draftRequest.lng : 78.4092,
+        city: sanitizeText(draftRequest.city, 80),
+        hospitalLat,
+        hospitalLng,
+        lat: hospitalLat,
+        lng: hospitalLng,
+        geohash,
+        geohash3,
+        radiusKm,
         reason: sanitizeText(draftRequest.reason, 240) || 'Urgent clinical requirement',
         requiredDate: sanitizeText(draftRequest.requiredDate, 20),
         requiredTime: sanitizeText(draftRequest.requiredTime, 20),
@@ -948,6 +1055,7 @@ export function BloodLinkProvider({ children }) {
       const newUnits = Array.from({ length: safeUnits }, (_, idx) => ({
         id: `${reqId}_unit_${idx + 1}`,
         requestId: reqId,
+        requestCreatorId: currentUser.id,
         unitNumber: idx + 1,
         status: 'open',
         reservedByDonorId: null,
@@ -956,7 +1064,7 @@ export function BloodLinkProvider({ children }) {
       }));
 
       if (liveMode && db) {
-        let recipientList = donors.filter((d) => (d.userId || d.id) && (d.userId || d.id) !== currentUser.id);
+        let recipientList = [];
         try {
           const [donorsSnap, relayStore] = await Promise.all([
             withTimeout(getDocs(collection(db, 'donors')), 10000, 'Fetch donors').catch(() => null),
@@ -970,30 +1078,39 @@ export function BloodLinkProvider({ children }) {
           const uniqueRecipients = new Map();
           for (const d of merged) {
             const rid = d?.userId || d?.id;
-            if (rid && rid !== currentUser.id && !uniqueRecipients.has(rid)) {
-              uniqueRecipients.set(rid, d);
+            if (!rid || rid === currentUser.id || uniqueRecipients.has(rid)) continue;
+            if (d.available === false || d.notificationsEnabled === false) continue;
+            if (!isDonorCompatible(d.bloodGroup || '', newReq.bloodGroup)) continue;
+            if (!isValidCoordinates(d.lat, d.lng)) continue;
+            const distKm = haversineDistanceKm(hospitalLat, hospitalLng, d.lat, d.lng);
+            if (distKm !== null && distKm <= radiusKm) {
+              uniqueRecipients.set(rid, { ...d, distanceKm: distKm });
             }
           }
           recipientList = Array.from(uniqueRecipients.values());
         } catch {
-          // use local donors fallback
+          recipientList = [];
         }
 
         newReq.notifiedDonorCount = recipientList.length;
 
-        const generatedNotifs = recipientList.map((recipient, idx) => {
+        const generatedNotifs = recipientList.map((recipient) => {
           const recipientId = recipient.userId || recipient.id;
-          const compat = isDonorCompatible(recipient.bloodGroup || 'O+', newReq.bloodGroup);
-          const notifId = `not_${reqId}_${idx}`;
+          const notifId = `not_${reqId}_${recipientId}`;
           return {
             id: notifId,
+            eventType: 'compatible_blood_emergency',
+            senderId: currentUser.id,
             recipientUserId: recipientId,
             category: 'Emergency blood requests',
             title: `BLOOD NEEDED - ${newReq.urgency.toUpperCase()} (${newReq.bloodGroup})`,
-            message: `${newReq.unitsRequired} unit(s) at ${newReq.hospitalName}${
-              newReq.city ? `, ${newReq.city}` : ''
-            }. ${compat ? 'Your blood group is compatible!' : 'Please help share with a compatible donor.'}`,
+            message: `${newReq.unitsRequired} unit(s) at ${newReq.hospitalName} (~${Math.round(
+              recipient.distanceKm
+            )} km away). Compatible donors needed!`,
             requestId: reqId,
+            targetScreen: 'request-details',
+            distanceKm: recipient.distanceKm,
+            deliveryStatus: 'pending_push',
             isRead: false,
             createdAt: nowIso,
           };
@@ -1108,6 +1225,14 @@ export function BloodLinkProvider({ children }) {
     }
     const req = requests.find((r) => r.id === requestId);
     if (!req) return;
+    if (req.requesterId === currentUser.id || req.requestCreatorId === currentUser.id) {
+      showToast(
+        'Self-Acceptance Blocked',
+        'You cannot accept your own blood request.',
+        'error'
+      );
+      return;
+    }
     if (!isDonorCompatible(currentUser.bloodGroup, req.bloodGroup)) {
       showToast(
         'Incompatible Blood Group',
@@ -1155,15 +1280,18 @@ export function BloodLinkProvider({ children }) {
       requestId,
       unitId: targetUnit.id,
       donorId: currentUser.id,
+      donorUserId: currentUser.id,
       donorName: currentUser.fullName,
       donorAvatarInitials: currentUser.avatarInitials,
       donorBloodGroup: currentUser.bloodGroup,
       donorPhoneMasked: maskedPhone,
       requesterId: req.requesterId,
+      requestCreatorId: req.requestCreatorId || req.requesterId,
+      hospitalPlaceId: req.hospitalPlaceId || '',
       hospitalName: req.hospitalName,
       hospitalAddress: req.hospitalAddress,
-      hospitalLat: req.lat,
-      hospitalLng: req.lng,
+      hospitalLat: req.hospitalLat ?? req.lat,
+      hospitalLng: req.hospitalLng ?? req.lng,
       status: 'Donor Accepted',
       verificationState: 'Pending',
       acceptedAt: nowIso,
@@ -1174,24 +1302,31 @@ export function BloodLinkProvider({ children }) {
     };
 
     const dist =
-      haversineDistanceKm(
-        currentUser.lat ?? req.lat,
-        currentUser.lng ?? req.lng,
-        req.lat,
-        req.lng
-      ) ?? 3.4;
+      isValidCoordinates(currentUser.lat, currentUser.lng) &&
+      isValidCoordinates(req.hospitalLat ?? req.lat, req.hospitalLng ?? req.lng)
+        ? haversineDistanceKm(
+            currentUser.lat,
+            currentUser.lng,
+            req.hospitalLat ?? req.lat,
+            req.hospitalLng ?? req.lng
+          )
+        : null;
 
     const newLocSession = {
-      id: `loc_${Date.now()}`,
+      id: `loc_${donationId}`,
       donationId,
+      requestId,
       donorId: currentUser.id,
+      requesterId: req.requesterId,
       consentGranted: false,
       isLiveBrowserGps: false,
       isActive: false,
+      trackingStatus: 'stopped',
       currentLat: null,
       currentLng: null,
       distanceRemainingKm: dist,
-      etaMinutes: estimateEtaMinutes(dist),
+      etaMinutes: dist !== null ? estimateEtaMinutes(dist) : null,
+      lastUpdatedAt: null,
       startedAt: nowIso,
       endedAt: null,
     };
@@ -1260,30 +1395,38 @@ export function BloodLinkProvider({ children }) {
           'Unit reservation'
         );
       } catch (err) {
-        if (err instanceof Error && err.message.includes('Another donor')) {
-          showToast('Reservation Failed', err.message, 'error');
-          return;
-        }
-        logger.error('firestore_accept_unit_fallback', err);
+        logger.error('firestore_accept_unit_error', err);
+        const msg =
+          err?.code === 'permission-denied'
+            ? 'Acceptance blocked by security rules (you cannot accept your own request).'
+            : err instanceof Error
+              ? err.message
+              : 'Unable to reserve unit right now. Please retry.';
+        showToast('Reservation Failed', msg, 'error');
+        return;
       }
 
       const notifObj = {
-        id: `not_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        id: `not_accept_${requestId}_${currentUser.id}`,
+        eventType: 'donor_accepted',
+        senderId: currentUser.id,
         recipientUserId: req.requesterId,
         category: 'Donor acceptance',
         title: req.unitsRequired === 1 ? 'DONOR FOUND!' : 'Donor Accepted Your Request',
         message: `${currentUser.fullName} (${currentUser.bloodGroup}) reserved Unit ${targetUnit.unitNumber}/${req.unitsRequired} for ${req.hospitalName}.`,
         requestId,
         donationId,
+        targetScreen: 'requester-tracking',
+        deliveryStatus: 'pending_push',
         isRead: false,
         createdAt: nowIso,
       };
 
       setRequestUnits((prev) => prev.map((u) => (u.id === targetUnit.id ? updatedUnit : u)));
       setRequests((prev) => prev.map((r) => (r.id === requestId ? updatedReq : r)));
-      setDonations((prev) => [newDonation, ...prev]);
-      setStatusHistory((prev) => [histEntry, ...prev]);
-      setLocationSessions((prev) => [newLocSession, ...prev]);
+      setDonations((prev) => sortByIsoDesc(mergeById(prev, [newDonation]), 'acceptedAt'));
+      setStatusHistory((prev) => sortByIsoDesc(mergeById(prev, [histEntry]), 'timestamp'));
+      setLocationSessions((prev) => mergeById(prev, [newLocSession]));
 
       await Promise.allSettled([
         postRelayStore({
@@ -1294,13 +1437,7 @@ export function BloodLinkProvider({ children }) {
           locationSessions: [newLocSession],
           notifications: [notifObj],
         }),
-        pushNotification(
-          notifObj.category,
-          notifObj.title,
-          notifObj.message,
-          { requestId, donationId },
-          req.requesterId
-        ),
+        setDoc(doc(db, 'notifications', notifObj.id), notifObj, { merge: true }),
       ]);
 
       setSelectedDonationId(donationId);
@@ -1516,6 +1653,8 @@ export function BloodLinkProvider({ children }) {
               id: verId,
               donationId,
               requestId: target.requestId,
+              donorId: target.donorId,
+              requesterId: target.requesterId,
               donorName: target.donorName,
               bloodGroup: target.donorBloodGroup,
               hospitalName: target.hospitalName,
@@ -1529,7 +1668,11 @@ export function BloodLinkProvider({ children }) {
             { merge: true }
           );
         }
-        await withTimeout(batch.commit(), 5000, 'Advance donation status').catch(() => null);
+        if (nextStatus === 'Donation Completed' && gpsWatchRef.current !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
+          navigator.geolocation.clearWatch(gpsWatchRef.current);
+          gpsWatchRef.current = null;
+        }
+        await withTimeout(batch.commit(), 12000, 'Advance donation status');
         postRelayStore({
           donations: [
             {
@@ -1622,41 +1765,163 @@ export function BloodLinkProvider({ children }) {
     }
   };
 
-  const syncDonationLiveGps = async (donationId) => {
+  const stopLiveJourneyTracking = async (donationId, reasonStatus = 'stopped') => {
+    if (
+      gpsWatchRef.current !== null &&
+      typeof navigator !== 'undefined' &&
+      navigator.geolocation
+    ) {
+      navigator.geolocation.clearWatch(gpsWatchRef.current);
+      gpsWatchRef.current = null;
+    }
+    const targetLoc = locationSessions.find((s) => s.donationId === donationId);
+    const nowIso = new Date().toISOString();
+    const patch = {
+      isActive: false,
+      consentGranted: false,
+      trackingStatus: reasonStatus,
+      currentLat: null,
+      currentLng: null,
+      endedAt: nowIso,
+      lastUpdatedAt: nowIso,
+    };
+    setLocationSessions((prev) =>
+      prev.map((s) => (s.donationId === donationId ? { ...s, ...patch } : s))
+    );
+    if (liveMode && db && targetLoc) {
+      try {
+        await updateDoc(doc(db, 'location_sessions', targetLoc.id), patch);
+      } catch (err) {
+        logger.error('firestore_stop_tracking_error', err);
+      }
+    }
+  };
+
+  const pushLiveCoords = async (donationId, coords, force = false) => {
     const targetDonation = donations.find((d) => d.id === donationId);
     const targetLoc = locationSessions.find((s) => s.donationId === donationId);
     if (!targetDonation) return;
 
+    const nowMs = Date.now();
+    const prevWrite = lastGpsWriteRef.current;
+    const movedKm =
+      prevWrite.lat !== null && prevWrite.lng !== null
+        ? haversineDistanceKm(prevWrite.lat, prevWrite.lng, coords.lat, coords.lng) ?? 0
+        : 999;
+
+    // Throttle GPS writes: at most once every 8 seconds unless donor moved >= 30m
+    if (!force && nowMs - prevWrite.ts < 8000 && movedKm < 0.03) {
+      return;
+    }
+    lastGpsWriteRef.current = { ts: nowMs, lat: coords.lat, lng: coords.lng };
+
+    const hLat = targetDonation.hospitalLat;
+    const hLng = targetDonation.hospitalLng;
+    const dist = isValidCoordinates(hLat, hLng)
+      ? haversineDistanceKm(coords.lat, coords.lng, hLat, hLng)
+      : null;
+    const eta = dist !== null ? estimateEtaMinutes(dist) : null;
+    const nowIso = new Date().toISOString();
+
+    const patch = {
+      consentGranted: true,
+      isLiveBrowserGps: true,
+      isActive: true,
+      trackingStatus: 'live',
+      currentLat: Number(coords.lat.toFixed(5)),
+      currentLng: Number(coords.lng.toFixed(5)),
+      distanceRemainingKm: dist,
+      etaMinutes: eta,
+      lastUpdatedAt: nowIso,
+      endedAt: null,
+    };
+
+    setLocationSessions((prev) =>
+      prev.map((s) => (s.donationId === donationId ? { ...s, ...patch } : s))
+    );
+
+    if (liveMode && db && targetLoc) {
+      try {
+        await updateDoc(doc(db, 'location_sessions', targetLoc.id), patch);
+      } catch (err) {
+        logger.error('firestore_live_gps_update_error', err);
+      }
+    }
+  };
+
+  const startLiveJourneyTracking = async (donationId) => {
+    const targetDonation = donations.find((d) => d.id === donationId);
+    if (!targetDonation) return;
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      showToast('GPS Unsupported', 'This browser/device does not support live GPS tracking.', 'error');
+      return;
+    }
+
+    if (gpsWatchRef.current !== null) {
+      navigator.geolocation.clearWatch(gpsWatchRef.current);
+      gpsWatchRef.current = null;
+    }
+
+    try {
+      const firstCoords = await getBrowserLocation();
+      await pushLiveCoords(donationId, firstCoords, true);
+      showToast('Live Tracking Started', 'Sharing your real-time GPS with the requester.', 'success');
+    } catch (err) {
+      const targetLoc = locationSessions.find((s) => s.donationId === donationId);
+      if (liveMode && db && targetLoc) {
+        await updateDoc(doc(db, 'location_sessions', targetLoc.id), {
+          trackingStatus: 'denied',
+          isActive: false,
+          consentGranted: false,
+          lastUpdatedAt: new Date().toISOString(),
+        }).catch(() => null);
+      }
+      showToast(
+        'Location Permission Denied',
+        err instanceof Error ? err.message : 'Enable GPS permission to start live journey tracking.',
+        'error'
+      );
+      return;
+    }
+
+    gpsWatchRef.current = navigator.geolocation.watchPosition(
+      (pos) => {
+        pushLiveCoords(donationId, {
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+        });
+      },
+      (err) => {
+        if (err.code === 1) {
+          stopLiveJourneyTracking(donationId, 'denied');
+          showToast('GPS Permission Revoked', 'Live location sharing stopped.', 'info');
+        }
+      },
+      { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 }
+    );
+  };
+
+  const syncDonationLiveGps = async (donationId) => {
+    const targetDonation = donations.find((d) => d.id === donationId);
+    if (!targetDonation) return;
+
     try {
       const coords = await getBrowserLocation();
-      const dist =
-        haversineDistanceKm(
-          coords.lat,
-          coords.lng,
-          targetDonation.hospitalLat,
-          targetDonation.hospitalLng
-        ) ?? 2.5;
-      const eta = estimateEtaMinutes(dist);
-
-      const patch = {
-        consentGranted: true,
-        isLiveBrowserGps: true,
-        isActive: true,
-        currentLat: coords.lat,
-        currentLng: coords.lng,
-        distanceRemainingKm: dist,
-        etaMinutes: eta,
-      };
-
-      setLocationSessions((prev) =>
-        prev.map((s) => (s.donationId === donationId ? { ...s, ...patch } : s))
+      await pushLiveCoords(donationId, coords, true);
+      const dist = isValidCoordinates(targetDonation.hospitalLat, targetDonation.hospitalLng)
+        ? haversineDistanceKm(
+            coords.lat,
+            coords.lng,
+            targetDonation.hospitalLat,
+            targetDonation.hospitalLng
+          )
+        : null;
+      const eta = dist !== null ? estimateEtaMinutes(dist) : null;
+      showToast(
+        'Live GPS Updated',
+        dist !== null ? `${dist} km remaining · ETA ~${eta} mins` : 'Live GPS coordinates synced.',
+        'success'
       );
-
-      if (liveMode && db && targetLoc) {
-        await updateDoc(doc(db, 'location_sessions', targetLoc.id), patch);
-      }
-
-      showToast('Live GPS Updated', `${dist} km remaining · ETA ~${eta} mins`, 'success');
     } catch (err) {
       showToast(
         'Browser GPS Unavailable',
@@ -1671,19 +1936,38 @@ export function BloodLinkProvider({ children }) {
     if (!target) return;
     if (
       currentUser.activeRole !== 'admin' &&
-      currentUser.activeRole !== 'requester' &&
       target.requesterId !== currentUser.id
     ) {
       showToast(
         'Verification Restricted',
-        'Donors cannot self-verify donations. Switch to Requester or authorized Verifier.',
+        'Only the request creator or an authorized administrator can verify donation completion.',
+        'error'
+      );
+      return;
+    }
+    if (target.donorId === currentUser.id && currentUser.activeRole !== 'admin') {
+      showToast(
+        'Self-Verification Blocked',
+        'Donors cannot verify their own donation.',
+        'error'
+      );
+      return;
+    }
+    if (
+      decision === 'Approved' &&
+      target.status !== 'Donation Completed' &&
+      target.status !== 'Verified'
+    ) {
+      showToast(
+        'Donation Not Completed',
+        'Mark the donation as Donation Completed before verifying and issuing a certificate.',
         'error'
       );
       return;
     }
 
     const nowIso = new Date().toISOString();
-    const safeVerifier = sanitizeText(verifierName, 120) || 'Authorized Verifier';
+    const safeVerifier = sanitizeText(verifierName, 120) || currentUser.fullName;
     const safeRef = sanitizeText(referenceId, 60) || `BL-REF-${String(Date.now()).slice(-4)}`;
     const safeNotes = sanitizeText(notes, 300);
     const verId = `ver_${donationId}`;
@@ -1692,6 +1976,8 @@ export function BloodLinkProvider({ children }) {
       id: verId,
       donationId,
       requestId: target.requestId,
+      donorId: target.donorId,
+      requesterId: target.requesterId,
       donorName: target.donorName,
       bloodGroup: target.donorBloodGroup,
       hospitalName: target.hospitalName,
@@ -1710,34 +1996,72 @@ export function BloodLinkProvider({ children }) {
 
         if (decision === 'Approved') {
           const certId = `cert_${donationId}`;
+          const existingCertSnap = await getDoc(doc(db, 'certificates', certId)).catch(() => null);
+          const certNum = existingCertSnap?.exists()
+            ? existingCertSnap.data().certificateNumber
+            : `BL-HERO-${new Date().getFullYear()}-${String(donationId).replace(/\D/g, '').slice(-4) || String(Date.now()).slice(-4)}`;
+
           const newCert = {
             id: certId,
-            certificateNumber: `BL-HERO-${new Date().getFullYear()}-${String(Date.now()).slice(-4)}`,
+            certificateNumber: certNum,
             donationId,
+            requestId: target.requestId,
             donorId: target.donorId,
             donorName: target.donorName,
             bloodGroup: target.donorBloodGroup,
             hospitalName: target.hospitalName,
             donationDate: nowIso.slice(0, 10),
             verificationStatus: 'Verified',
-            issuedAt: nowIso,
+            verifiedBy: safeVerifier,
+            referenceId: safeRef,
+            storagePath: existingCertSnap?.data()?.storagePath || '',
+            downloadUrl: existingCertSnap?.data()?.downloadUrl || '',
+            issuedAt: existingCertSnap?.data()?.issuedAt || nowIso,
           };
+
+          if (!newCert.downloadUrl) {
+            try {
+              const pdfBlob = buildCertificatePdfBlob(newCert);
+              const uploadRes = await uploadCertificatePdfToStorage(target.donorId, certId, pdfBlob);
+              if (uploadRes.ok) {
+                newCert.storagePath = uploadRes.storagePath;
+                newCert.downloadUrl = uploadRes.downloadUrl;
+              }
+            } catch (uploadErr) {
+              logger.error('certificate_storage_upload_warning', uploadErr);
+            }
+          }
+
           batch.update(doc(db, 'donations', donationId), {
             status: 'Verified',
             verificationState: 'Approved',
             verifiedAt: nowIso,
           });
           batch.update(doc(db, 'request_units', target.unitId), { status: 'verified' });
-          batch.set(doc(db, 'certificates', certId), newCert);
-          batch.set(doc(db, 'status_history', `hist_${Date.now()}`), {
-            id: `hist_${Date.now()}`,
+          batch.set(doc(db, 'certificates', certId), newCert, { merge: true });
+          const histId = `hist_verified_${donationId}`;
+          batch.set(doc(db, 'status_history', histId), {
+            id: histId,
             donationId,
             status: 'Verified',
             note: `Verified by ${safeVerifier} (Ref: ${safeRef})`,
             actorName: safeVerifier,
             timestamp: nowIso,
           });
-          await withTimeout(batch.commit(), 5000, 'Verify donation').catch(() => null);
+
+          await withTimeout(batch.commit(), 15000, 'Verify donation');
+
+          setVerifications((prev) => sortByIsoDesc(mergeById(prev, [nextVer]), 'updatedAt'));
+          setDonations((prev) =>
+            prev.map((d) =>
+              d.id === donationId
+                ? { ...d, status: 'Verified', verificationState: 'Approved', verifiedAt: nowIso }
+                : d
+            )
+          );
+          setCertificates((prev) => sortByIsoDesc(mergeById(prev, [newCert]), 'issuedAt'));
+          setSelectedCertificateId(certId);
+
           postRelayStore({
             verifications: [nextVer],
             donations: [
@@ -1745,26 +2069,38 @@ export function BloodLinkProvider({ children }) {
             ],
             certificates: [newCert],
           });
-          setSelectedCertificateId(certId);
-          await withTimeout(
-            pushNotification(
-              'Certificate generated',
-              'Verified! Digital Hero Certificate Issued',
-              `${target.donorName}'s donation at ${target.hospitalName} is verified.`,
-              { donationId },
-              target.donorId
-            ),
-            4000,
-            'Certificate notification'
-          ).catch(() => null);
+
+          const certNotif = {
+            id: `not_cert_${donationId}`,
+            eventType: 'certificate_generated',
+            senderId: currentUser.id,
+            recipientUserId: target.donorId,
+            category: 'Certificate generated',
+            title: 'Verified! Digital Hero Certificate Ready',
+            message: `${target.donorName}'s donation at ${target.hospitalName} is verified. Open Profile -> My Certificates to download.`,
+            requestId: target.requestId,
+            donationId,
+            targetScreen: 'certificate-preview',
+            deliveryStatus: 'pending_push',
+            isRead: false,
+            createdAt: nowIso,
+          };
+          await setDoc(doc(db, 'notifications', certNotif.id), certNotif, { merge: true }).catch(
+            () => null
+          );
+
           showToast(
             'Donation Verified & Certificate Issued',
-            `Certificate ${newCert.certificateNumber} generated.`,
+            `Certificate ${newCert.certificateNumber} saved to donor's account.`,
             'success'
           );
         } else {
           batch.update(doc(db, 'donations', donationId), { verificationState: decision });
-          await withTimeout(batch.commit(), 5000, 'Update verification').catch(() => null);
+          await withTimeout(batch.commit(), 12000, 'Update verification');
+          setVerifications((prev) => sortByIsoDesc(mergeById(prev, [nextVer]), 'updatedAt'));
+          setDonations((prev) =>
+            prev.map((d) => (d.id === donationId ? { ...d, verificationState: decision } : d))
+          );
           postRelayStore({
             verifications: [nextVer],
             donations: [{ ...target, verificationState: decision }],
@@ -1773,7 +2109,11 @@ export function BloodLinkProvider({ children }) {
         }
       } catch (err) {
         logger.error('firestore_verify_error', err);
-        showToast('Verification Failed', 'Unable to update verification record.', 'error');
+        showToast(
+          'Verification Failed',
+          err instanceof Error ? err.message : 'Unable to persist verification and certificate.',
+          'error'
+        );
       }
       return;
     }
@@ -1785,6 +2125,21 @@ export function BloodLinkProvider({ children }) {
         : [nextVer, ...prev];
     });
     if (decision === 'Approved') {
+      const certId = `cert_${donationId}`;
+      const newCert = {
+        id: certId,
+        certificateNumber: `BL-HERO-${new Date().getFullYear()}-${String(Date.now()).slice(-4)}`,
+        donationId,
+        donorId: target.donorId,
+        donorName: target.donorName,
+        bloodGroup: target.donorBloodGroup,
+        hospitalName: target.hospitalName,
+        donationDate: nowIso.slice(0, 10),
+        verificationStatus: 'Verified',
+        issuedAt: nowIso,
+      };
+      setCertificates((prev) => sortByIsoDesc(mergeById(prev, [newCert]), 'issuedAt'));
+      setSelectedCertificateId(certId);
       setDonations((prev) =>
         prev.map((d) =>
           d.id === donationId
@@ -1933,9 +2288,18 @@ export function BloodLinkProvider({ children }) {
 
   const signOutUser = async () => {
     try {
+      if (gpsWatchRef.current !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
+        navigator.geolocation.clearWatch(gpsWatchRef.current);
+        gpsWatchRef.current = null;
+      }
+      if (firebaseUser?.uid && fcmTokenRef.current) {
+        await removeFcmDeviceToken(firebaseUser.uid, fcmTokenRef.current);
+        fcmTokenRef.current = '';
+      }
       await signOutFirebase();
       resetLiveState();
       setFirebaseUser(null);
+      setFcmStatus('unregistered');
       setScreen('login');
       showToast('Signed Out', 'You have been signed out cleanly.', 'info');
     } catch (err) {
@@ -1989,6 +2353,7 @@ export function BloodLinkProvider({ children }) {
       firestoreError,
       isFirebaseConfigured,
       notificationPermission,
+      fcmStatus,
       enablePhoneAlerts,
       signUpWithFirebase,
       signInWithFirebase,
@@ -2006,6 +2371,8 @@ export function BloodLinkProvider({ children }) {
       advanceDonationStatus,
       reportDonationIssue,
       toggleLocationConsent,
+      startLiveJourneyTracking,
+      stopLiveJourneyTracking,
       syncDonationLiveGps,
       verifyDonation,
       markNotificationRead,
@@ -2040,6 +2407,7 @@ export function BloodLinkProvider({ children }) {
       authLoading,
       firestoreError,
       notificationPermission,
+      fcmStatus,
     ]
   );
 
