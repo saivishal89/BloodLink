@@ -392,24 +392,25 @@ export function RequestPreviewView() {
           <UrgencyTag urgency={draftRequest.urgency} />
         </div>
 
-        <div className="p-4 rounded-2xl bg-[#F6F7F9] grid grid-cols-2 gap-3 text-xs">
+        <div className="p-4 rounded-2xl bg-[#F6F7F9] grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
           <div>
             <span className="text-slate-500">Patient</span>
-            <p className="font-bold text-[#172033]">{draftRequest.patientName}</p>
+            <p className="font-bold text-[#172033]">{draftRequest.patientName || 'Patient'}</p>
           </div>
           <div>
             <span className="text-slate-500">Required By</span>
             <p className="font-bold text-[#172033]">
-              {draftRequest.requiredDate} {draftRequest.requiredTime}
+              {draftRequest.requiredDate || 'Today'} {draftRequest.requiredTime || ''}
             </p>
           </div>
-          <div className="col-span-2">
+          <div className="sm:col-span-2">
             <span className="text-slate-500">Hospital</span>
-            <p className="font-bold text-[#172033]">
-              {draftRequest.hospitalName} — {draftRequest.hospitalAddress}
+            <p className="font-bold text-[#172033] break-words">
+              {draftRequest.hospitalName}
+              {draftRequest.hospitalAddress ? ` — ${draftRequest.hospitalAddress}` : ''}
             </p>
           </div>
-          <div className="col-span-2">
+          <div className="sm:col-span-2">
             <span className="text-slate-500">Reason</span>
             <p className="text-slate-700">{draftRequest.reason || 'Urgent requirement'}</p>
           </div>
@@ -491,10 +492,10 @@ export function ActiveRequestsView() {
             Multi-unit requests reserve 1 unit atomically per accepting donor.
           </p>
         </div>
-        <div className="flex gap-2">
+        <div className="grid grid-cols-2 sm:flex gap-2 w-full sm:w-auto">
           <button
             onClick={() => setOnlyCompat((v) => !v)}
-            className={`px-3.5 py-2 rounded-xl text-xs font-bold border ${
+            className={`px-3.5 py-2.5 sm:py-2 rounded-xl text-xs font-bold border ${
               onlyCompat ? 'bg-[#172033] text-white' : 'bg-white border-gray-200'
             }`}
           >
@@ -502,7 +503,7 @@ export function ActiveRequestsView() {
           </button>
           <button
             onClick={() => navigate('manual-request')}
-            className="px-4 py-2 rounded-xl bg-[#D92332] text-white text-xs font-bold"
+            className="px-4 py-2.5 sm:py-2 rounded-xl bg-[#D92332] text-white text-xs font-bold"
           >
             + Request Blood
           </button>
@@ -531,34 +532,35 @@ export function ActiveRequestsView() {
                     <span className="text-xs text-slate-500">{dist} km</span>
                   </div>
                   <h2 className="text-sm font-extrabold text-[#172033]">
-                    {req.hospitalName}
+                    {req.hospitalName || 'Hospital'}
                   </h2>
-                  <p className="text-xs text-slate-500">
-                    {req.hospitalAddress} · Reason: {req.reason}
+                  <p className="text-xs text-slate-500 break-words">
+                    {req.hospitalAddress || req.city || 'See hospital map'} · Reason:{' '}
+                    {req.reason || 'Urgent requirement'}
                   </p>
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <div className="flex items-center gap-2 w-full md:w-auto shrink-0">
                 <button
                   onClick={() =>
-                    showToast('Share Summary Copied', `${req.bloodGroup} at ${req.hospitalName}`, 'info')
+                    showToast('Share Summary Copied', `${req.bloodGroup} at ${req.hospitalName || 'Hospital'}`, 'info')
                   }
-                  className="p-2 rounded-xl border border-gray-200 text-slate-600"
+                  className="p-2.5 sm:p-2 rounded-xl border border-gray-200 text-slate-600 shrink-0"
                   title="Share Request"
                 >
                   <Share2 className="w-4 h-4" />
                 </button>
                 <button
                   onClick={() => navigate('request-details', { requestId: req.id })}
-                  className="px-3.5 py-2 rounded-xl border border-gray-200 text-xs font-bold"
+                  className="flex-1 md:flex-none px-3.5 py-2.5 sm:py-2 rounded-xl border border-gray-200 text-xs font-bold text-center"
                 >
                   View Details
                 </button>
                 {remaining > 0 && (
                   <button
                     onClick={() => navigate('donor-acceptance', { requestId: req.id })}
-                    className="px-4 py-2 rounded-xl bg-[#D92332] text-white text-xs font-bold"
+                    className="flex-1 md:flex-none px-4 py-2.5 sm:py-2 rounded-xl bg-[#D92332] text-white text-xs font-bold text-center"
                   >
                     I Can Donate
                   </button>
@@ -639,10 +641,10 @@ export function RequestDetailsView() {
       <div className="p-4 rounded-2xl bg-[#F6F7F9] text-xs space-y-1.5">
         <p>
           <strong>Compatible Donor Groups:</strong>{' '}
-          {getCompatibleDonorGroups(req.bloodGroup).join(', ')}
+          {getCompatibleDonorGroups(req.bloodGroup).join(', ') || '—'}
         </p>
         <p>
-          <strong>Reason:</strong> {req.reason}
+          <strong>Reason:</strong> {req.reason || 'Urgent requirement'}
         </p>
         <p>
           <strong>Instructions:</strong> {req.additionalInstructions || 'Report to blood bank.'}

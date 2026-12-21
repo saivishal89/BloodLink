@@ -39,7 +39,21 @@ function hasValidMagicBytes(bytes: Uint8Array, mimeType: string): boolean {
 
 function sanitizeText(val: unknown, maxLen = 200): string {
   if (typeof val !== 'string') return '';
-  return val.replace(/[\u0000-\u001F\u007F]/g, ' ').trim().slice(0, maxLen);
+  const cleaned = val.replace(/[\u0000-\u001F\u007F]/g, ' ').trim();
+  if (/^(null|undefined|n\/a|none)$/i.test(cleaned)) return '';
+  return cleaned.slice(0, maxLen);
+}
+
+function normalizeBloodGroup(raw: unknown): string {
+  const s = sanitizeText(raw, 24)
+    .toUpperCase()
+    .replace(/\s+/g, ' ')
+    .replace(/POSITIVE|\+?VE/g, '+')
+    .replace(/NEGATIVE|-VE|NEG/g, '-')
+    .replace(/POS/g, '+')
+    .replace(/\s+/g, '');
+  const m = s.match(/^(AB|A|B|O)([+-])$/);
+  return m ? `${m[1]}${m[2]}` : '';
 }
 
 function isOriginAllowed(req: NextRequest): boolean {
@@ -58,13 +72,15 @@ function isOriginAllowed(req: NextRequest): boolean {
   }
 }
 
-const SYSTEM_PROMPT = `You are a medical blood-request extraction assistant.
-Extract structured JSON from the uploaded screenshot/photo of a blood requirement message.
+const SYSTEM_PROMPT = `You are a high-precision medical blood-request extraction assistant.
+Carefully read EVERY line of the uploaded WhatsApp screenshot, hospital slip, poster, or text message and return accurate structured JSON.
 STRICT RULES:
-1. NEVER invent missing information. Leave unknown fields as "" (or 1 if units not explicitly mentioned, and add "units_required" to uncertain_fields).
-2. NEVER guess a blood group. Only output one of O+, O-, A+, A-, B+, B-, AB+, AB- if clearly written; otherwise leave "" and add "blood_group" to missing_fields.
-3. NEVER assume a full street address from a vague city/area name.
-4. Return ONLY valid JSON matching:
+1. NEVER invent missing information. Leave unknown fields as "" (never output null). Only set units_required to 1 if not explicitly stated, and add "units_required" to uncertain_fields.
+2. NEVER guess a blood group. If text says "B+ve", "B positive", "B+", "O negative", "O-ve", "AB pos", etc., normalize it to exactly one of: O+, O-, A+, A-, B+, B-, AB+, AB-. If it says "any blood group" or does not specify one exact ABO/Rh group, leave "" and add "blood_group" to missing_fields.
+3. Extract hospital_name separately from hospital_address and city. Put any ward/bed/platelets/PRBC/attender details into reason or additional_instructions.
+4. Keep contact_number digits clean (10 digits for Indian mobile numbers, or full number if international).
+5. Convert urgency hints ("urgent", "asap", "emergency", "immediately", "critical", "life threatening", "icu") accurately to "critical" or "urgent", else "normal".
+6. Return ONLY valid JSON matching:
 {
   "patient_name": "",
   "blood_group": "",
@@ -78,6 +94,7 @@ STRICT RULES:
   "urgency": "normal",
   "contact_name": "",
   "contact_number": "",
+  "additional_instructions": "",
   "missing_fields": [],
   "uncertain_fields": [],
   "confidence": 0
@@ -264,7 +281,7 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      const rawGroup = sanitizeText(parsed.blood_group, 5).toUpperCase();
+      const rawGroup = normalizeBloodGroup(parsed.blood_group);
       const validBg = isValidBloodGroup(rawGroup) ? rawGroup : '';
       const uncertainFields = Array.isArray(parsed.uncertain_fields)
         ? parsed.uncertain_fields.map((f) => sanitizeText(f, 40)).filter(Boolean)
@@ -307,6 +324,10 @@ export async function POST(req: NextRequest) {
           urgency: safeUrgency,
           contact_name: sanitizeText(parsed.contact_name, 120),
           contact_number: sanitizeText(parsed.contact_number, 32),
+          additional_instructions: sanitizeText(
+            (parsed as Record<string, unknown>).additional_instructions,
+            240
+          ),
           missing_fields: missingFields,
           uncertain_fields: uncertainFields,
           confidence: safeConfidence,

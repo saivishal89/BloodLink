@@ -75,7 +75,7 @@ export function HomeView() {
           <button
             type="button"
             onClick={enablePhoneAlerts}
-            className="px-3.5 py-1.5 rounded-xl bg-[#D92332] text-white font-bold"
+            className="w-full sm:w-auto px-4 py-2 rounded-xl bg-[#D92332] text-white font-bold text-center"
           >
             Enable Alerts
           </button>
@@ -261,17 +261,19 @@ export function HomeView() {
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-2 shrink-0">
+                      <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 w-full sm:w-auto shrink-0">
                         <button
                           onClick={() => navigate('request-details', { requestId: req.id })}
-                          className="px-3 py-2 rounded-xl border border-gray-200 bg-white text-xs font-semibold text-[#172033] hover:bg-gray-50"
+                          className={`px-3 py-2.5 sm:py-2 rounded-xl border border-gray-200 bg-white text-xs font-semibold text-[#172033] hover:bg-gray-50 ${
+                            remaining > 0 ? '' : 'col-span-2'
+                          }`}
                         >
                           Details
                         </button>
                         {remaining > 0 && (
                           <button
                             onClick={() => navigate('donor-acceptance', { requestId: req.id })}
-                            className="px-4 py-2 rounded-xl bg-[#D92332] hover:bg-[#B91C28] text-white text-xs font-bold"
+                            className="px-4 py-2.5 sm:py-2 rounded-xl bg-[#D92332] hover:bg-[#B91C28] text-white text-xs font-bold"
                           >
                             I Can Donate
                           </button>

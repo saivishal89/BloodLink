@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   Activity,
   Bell,
+  Camera,
   Check,
   Flag,
   Lock,
@@ -10,6 +11,7 @@ import {
 } from 'lucide-react';
 import { useBloodLink } from '../../context/BloodLinkContext';
 import { BLOOD_GROUPS } from '../../utils/compatibility';
+import { compressAvatarToDataUrl } from '../../utils/imageCompress';
 import { StatusBadge } from '../ui/BloodLinkUi';
 
 const NOTIF_CATEGORIES = [
@@ -120,14 +122,53 @@ export function NotificationCenterView() {
 
 export function UserProfileView() {
   const { currentUser, updateCurrentUser, switchRole, showToast } = useBloodLink();
+  const profilePhotoRef = useRef(null);
+
+  const handleProfilePhoto = async (file) => {
+    if (!file) return;
+    try {
+      const compressed = await compressAvatarToDataUrl(file, 180, 0.72);
+      await updateCurrentUser({ photoUrl: compressed });
+      showToast('Photo Updated', 'Your profile photo has been saved.', 'success');
+    } catch (err) {
+      showToast(
+        'Photo Error',
+        err instanceof Error ? err.message : 'Unable to upload profile photo.',
+        'error'
+      );
+    }
+  };
 
   return (
-    <div className="max-w-3xl mx-auto border border-gray-200 rounded-3xl bg-white p-6 space-y-5">
+    <div className="max-w-3xl mx-auto border border-gray-200 rounded-3xl bg-white p-5 sm:p-6 space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-gray-200">
         <div className="flex items-center gap-3">
-          <div className="w-14 h-14 rounded-2xl bg-[#172033] text-white font-extrabold text-lg flex items-center justify-center">
-            {currentUser.avatarInitials}
-          </div>
+          <button
+            type="button"
+            onClick={() => profilePhotoRef.current?.click()}
+            className="relative w-14 h-14 rounded-2xl bg-[#172033] text-white font-extrabold text-lg flex items-center justify-center overflow-hidden shrink-0 border-2 border-[#D92332]/40"
+            title="Change profile photo"
+          >
+            {currentUser.photoUrl ? (
+              <img
+                src={currentUser.photoUrl}
+                alt={currentUser.fullName}
+                className="w-full h-full object-cover"
+              />
+            ) : (
+              currentUser.avatarInitials
+            )}
+            <span className="absolute bottom-0 inset-x-0 bg-[#172033]/75 text-white text-[9px] py-0.5 flex items-center justify-center">
+              <Camera className="w-2.5 h-2.5" />
+            </span>
+          </button>
+          <input
+            ref={profilePhotoRef}
+            type="file"
+            accept="image/*"
+            className="hidden"
+            onChange={(e) => handleProfilePhoto(e.target.files?.[0])}
+          />
           <div>
             <h1 className="text-xl font-extrabold text-[#172033]">
               {currentUser.fullName}
@@ -207,8 +248,8 @@ export function UserProfileView() {
       </div>
 
       <button
-        onClick={() => showToast('Profile Saved', 'Updated in Demo Mode.', 'success')}
-        className="px-5 py-2.5 rounded-xl bg-[#D92332] text-white text-xs font-bold"
+        onClick={() => showToast('Profile Saved', 'Your profile changes have been saved.', 'success')}
+        className="w-full sm:w-auto px-5 py-3 sm:py-2.5 rounded-xl bg-[#D92332] text-white text-xs font-bold"
       >
         Save Profile
       </button>

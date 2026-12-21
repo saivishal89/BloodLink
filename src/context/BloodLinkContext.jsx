@@ -50,6 +50,7 @@ const EMPTY_CURRENT_USER = {
   id: '',
   fullName: 'BloodLink User',
   avatarInitials: 'BL',
+  photoUrl: '',
   bloodGroup: 'O+',
   mobileNumber: '',
   email: '',
@@ -783,6 +784,9 @@ export function BloodLinkProvider({ children }) {
         bloodGroup: nextSnapshot?.bloodGroup || currentUser.bloodGroup,
         city: nextSnapshot?.city || currentUser.city,
         serviceArea: nextSnapshot?.preferredServiceArea || currentUser.preferredServiceArea,
+        ...(typeof nextSnapshot?.photoUrl === 'string' && nextSnapshot.photoUrl.length <= 60_000
+          ? { photoUrl: nextSnapshot.photoUrl }
+          : {}),
         ...(typeof nextSnapshot?.lat === 'number' ? { lat: nextSnapshot.lat } : {}),
         ...(typeof nextSnapshot?.lng === 'number' ? { lng: nextSnapshot.lng } : {}),
         updatedAt: nowIso,
@@ -940,10 +944,10 @@ export function BloodLinkProvider({ children }) {
     }));
 
     if (liveMode && db) {
-      let recipientList = donors.filter((d) => (d.userId || d.id) !== currentUser.id);
+      let recipientList = donors.filter((d) => (d.userId || d.id) && (d.userId || d.id) !== currentUser.id);
       try {
         const [donorsSnap, relayStore] = await Promise.all([
-          withTimeout(getDocs(collection(db, 'donors')), 4000, 'Fetch donors').catch(() => null),
+          withTimeout(getDocs(collection(db, 'donors')), 10000, 'Fetch donors').catch(() => null),
           fetchRelayStore(),
         ]);
         const fsDonors = donorsSnap
@@ -951,17 +955,24 @@ export function BloodLinkProvider({ children }) {
           : [];
         const relayDonors = Array.isArray(relayStore?.donors) ? relayStore.donors : [];
         const merged = mergeById(mergeById(donors, fsDonors), relayDonors);
-        recipientList = merged.filter((d) => (d.userId || d.id) !== currentUser.id);
+        const uniqueRecipients = new Map();
+        for (const d of merged) {
+          const rid = d?.userId || d?.id;
+          if (rid && rid !== currentUser.id && !uniqueRecipients.has(rid)) {
+            uniqueRecipients.set(rid, d);
+          }
+        }
+        recipientList = Array.from(uniqueRecipients.values());
       } catch {
         // use local donors fallback
       }
 
       newReq.notifiedDonorCount = recipientList.length;
 
-      const generatedNotifs = recipientList.map((recipient) => {
+      const generatedNotifs = recipientList.map((recipient, idx) => {
         const recipientId = recipient.userId || recipient.id;
         const compat = isDonorCompatible(recipient.bloodGroup || 'O+', newReq.bloodGroup);
-        const notifId = `not_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+        const notifId = `not_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
         return {
           id: notifId,
           recipientUserId: recipientId,
@@ -976,30 +987,47 @@ export function BloodLinkProvider({ children }) {
         };
       });
 
-      // Immediately update local UI + LAN relay so request is never lost if Firestore hangs
+      try {
+        const requestBatch = writeBatch(db);
+        requestBatch.set(doc(db, 'blood_requests', reqId), newReq);
+        for (const unit of newUnits) {
+          requestBatch.set(doc(db, 'request_units', unit.id), unit);
+        }
+        await withTimeout(requestBatch.commit(), 12000, 'Firestore request broadcast');
+      } catch (err) {
+        logger.error('firestore_publish_request_error', err);
+        const reason =
+          err?.code === 'permission-denied'
+            ? 'Firestore permission denied. Check firestore.rules in Firebase Console.'
+            : err instanceof Error
+              ? err.message
+              : 'Network error while broadcasting request.';
+        showToast('Broadcast Failed', reason, 'error');
+        return null;
+      }
+
+      // Send notifications in a separate batch so request remains live even if one alert fails
+      if (generatedNotifs.length > 0) {
+        try {
+          const notifBatch = writeBatch(db);
+          for (const n of generatedNotifs) {
+            notifBatch.set(doc(db, 'notifications', n.id), n);
+          }
+          await withTimeout(notifBatch.commit(), 10000, 'Firestore notifications');
+        } catch (err) {
+          logger.error('firestore_notifications_batch_error', err);
+        }
+      }
+
       setRequests((prev) => [newReq, ...prev]);
       setRequestUnits((prev) => [...newUnits, ...prev]);
       setSelectedRequestId(reqId);
 
-      const relayPromise = postRelayStore({
+      postRelayStore({
         requests: [newReq],
         requestUnits: newUnits,
         notifications: generatedNotifs,
       });
-
-      const fsPromise = (async () => {
-        const batch = writeBatch(db);
-        batch.set(doc(db, 'blood_requests', reqId), newReq);
-        for (const unit of newUnits) {
-          batch.set(doc(db, 'request_units', unit.id), unit);
-        }
-        for (const n of generatedNotifs) {
-          batch.set(doc(db, 'notifications', n.id), n);
-        }
-        await withTimeout(batch.commit(), 5000, 'Firestore broadcast');
-      })();
-
-      await Promise.allSettled([relayPromise, fsPromise]);
 
       appendAudit(
         'REQUEST_PUBLISHED',
@@ -1008,7 +1036,9 @@ export function BloodLinkProvider({ children }) {
       );
       showToast(
         'Blood Request Broadcast',
-        `Sent to ${recipientList.length} registered member(s).`,
+        recipientList.length > 0
+          ? `Sent live to ${recipientList.length} registered member(s).`
+          : 'Request is live! No other registered donors found yet.',
         'success'
       );
       return newReq;
@@ -1798,13 +1828,44 @@ export function BloodLinkProvider({ children }) {
     );
   };
 
-  const signUpWithFirebase = async ({ email, password, fullName, mobileNumber }) => {
+  const signUpWithFirebase = async ({ email, password, fullName, mobileNumber, photoUrl }) => {
     const user = await firebaseSignUpUser(email, password, fullName);
-    await updateCurrentUser({
+    const profilePatch = {
       fullName: sanitizeText(fullName, 120),
       mobileNumber: sanitizePhone(mobileNumber),
       email: sanitizeText(email, 160),
-    });
+      ...(typeof photoUrl === 'string' && photoUrl.length <= 60_000 ? { photoUrl } : {}),
+    };
+    await updateCurrentUser(profilePatch);
+    if (liveMode && db && user?.uid) {
+      await Promise.allSettled([
+        setDoc(
+          doc(db, 'users', user.uid),
+          {
+            ...EMPTY_CURRENT_USER,
+            id: user.uid,
+            ...profilePatch,
+            avatarInitials: computeInitials(profilePatch.fullName, email),
+            updatedAt: new Date().toISOString(),
+          },
+          { merge: true }
+        ),
+        setDoc(
+          doc(db, 'donors', user.uid),
+          {
+            id: user.uid,
+            userId: user.uid,
+            fullName: profilePatch.fullName,
+            bloodGroup: 'O+',
+            available: true,
+            accountVerified: true,
+            ...(profilePatch.photoUrl ? { photoUrl: profilePatch.photoUrl } : {}),
+            updatedAt: new Date().toISOString(),
+          },
+          { merge: true }
+        ),
+      ]);
+    }
     logger.info('firebase_signup_success', { uid: user.uid });
     showToast('Account Created', 'Welcome to BloodLink. Complete your donor profile.', 'success');
     setScreen('profile-setup');

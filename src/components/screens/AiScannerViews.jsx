@@ -15,6 +15,7 @@ import {
 import { useBloodLink } from '../../context/BloodLinkContext';
 import { BLOOD_GROUPS, isValidBloodGroup } from '../../utils/compatibility';
 import { searchPlacesNominatim } from '../../utils/geo';
+import { compressImageToDataUrl } from '../../utils/imageCompress';
 import { parseBloodRequestText } from '../../utils/textRequestParser';
 import { StatusBadge } from '../ui/BloodLinkUi';
 
@@ -86,18 +87,26 @@ export function AiScannerUploadView() {
   const [dragActive, setDragActive] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
-  const handleFile = (file) => {
+  const handleFile = async (file) => {
     setErrorMsg('');
-    if (file.size > 5 * 1024 * 1024) {
-      setErrorMsg('File exceeds 5 MB limit.');
+    if (file.size > 15 * 1024 * 1024) {
+      setErrorMsg('File exceeds 15 MB limit.');
       return;
     }
     setSelectedFile(file);
     setAiSourceSample(null);
     if (file.type.startsWith('image/')) {
-      const reader = new FileReader();
-      reader.onload = () => setUploadedScanPreview(String(reader.result || ''));
-      reader.readAsDataURL(file);
+      try {
+        const thumb = await compressImageToDataUrl(file, {
+          maxDimension: 420,
+          quality: 0.68,
+        });
+        setUploadedScanPreview(thumb);
+      } catch {
+        const reader = new FileReader();
+        reader.onload = () => setUploadedScanPreview(String(reader.result || ''));
+        reader.readAsDataURL(file);
+      }
     } else {
       setUploadedScanPreview(null);
     }
@@ -115,6 +124,13 @@ export function AiScannerUploadView() {
       headers,
       body: JSON.stringify(payload),
     });
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) {
+      if (res.status === 413) {
+        throw new Error('Image was too large for the server. Please try a clearer cropped screenshot.');
+      }
+      throw new Error(`AI scanner server returned HTTP ${res.status}. Please retry or paste the text.`);
+    }
     const json = await res.json();
     if (!res.ok) throw new Error(json.error || `AI scan failed (${res.status}).`);
     return json;
@@ -138,7 +154,15 @@ export function AiScannerUploadView() {
 
     try {
       if (selectedFile.type.startsWith('image/')) {
-        const dataUrl = uploadedScanPreview || (await fileToDataUrl(selectedFile));
+        let dataUrl = '';
+        try {
+          dataUrl = await compressImageToDataUrl(selectedFile, {
+            maxDimension: 1400,
+            quality: 0.82,
+          });
+        } catch {
+          dataUrl = uploadedScanPreview || (await fileToDataUrl(selectedFile));
+        }
         const json = await callGroqEndpoint({ imageDataUrl: dataUrl });
         setAiExtraction(json);
         navigate('ai-review');
@@ -286,19 +310,19 @@ export function AiScannerUploadView() {
           </div>
 
           {(selectedFile || uploadedScanPreview) && (
-            <div className="p-4 rounded-2xl bg-[#F6F7F9] border border-gray-200 flex items-center justify-between gap-4">
-              <div className="flex items-center gap-3">
+            <div className="p-4 rounded-2xl bg-[#F6F7F9] border border-gray-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
                 {uploadedScanPreview ? (
                   <img
                     src={uploadedScanPreview}
                     alt="Uploaded preview"
-                    className="w-14 h-14 rounded-xl object-cover border border-gray-200"
+                    className="w-14 h-14 rounded-xl object-cover border border-gray-200 shrink-0"
                   />
                 ) : (
-                  <FileText className="w-8 h-8 text-[#D92332]" />
+                  <FileText className="w-8 h-8 text-[#D92332] shrink-0" />
                 )}
-                <div>
-                  <p className="text-xs font-bold text-[#172033]">
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-[#172033] truncate">
                     {selectedFile?.name || 'Uploaded Image'}
                   </p>
                   <p className="text-[11px] text-slate-500">
@@ -309,7 +333,7 @@ export function AiScannerUploadView() {
               <button
                 type="button"
                 onClick={runImageExtraction}
-                className="px-4 py-2.5 rounded-xl bg-[#D92332] text-white text-xs font-bold inline-flex items-center gap-1.5"
+                className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-[#D92332] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shrink-0"
               >
                 <Sparkles className="w-4 h-4" />
                 Scan Uploaded File
@@ -398,27 +422,42 @@ export function AiReviewView() {
     showToast,
   } = useBloodLink();
 
+  const cleanExtracted = (val) => {
+    const s = String(val ?? '').trim();
+    return /^(null|undefined|n\/a|none)$/i.test(s) ? '' : s;
+  };
+  const normalizeExtractedBg = (val) => {
+    const s = cleanExtracted(val)
+      .toUpperCase()
+      .replace(/POSITIVE|\+?VE|POS/g, '+')
+      .replace(/NEGATIVE|-VE|NEG/g, '-')
+      .replace(/\s+/g, '');
+    return isValidBloodGroup(s) ? s : '';
+  };
+
   const [form, setForm] = useState({
-    patientName: aiExtraction?.patient_name || '',
-    bloodGroup: isValidBloodGroup(aiExtraction?.blood_group || '')
-      ? aiExtraction.blood_group
-      : '',
-    unitsRequired: aiExtraction?.units_required || 1,
-    hospitalName: aiExtraction?.hospital_name || '',
-    hospitalAddress: aiExtraction?.hospital_address || '',
+    patientName: cleanExtracted(aiExtraction?.patient_name),
+    bloodGroup: normalizeExtractedBg(aiExtraction?.blood_group),
+    unitsRequired: Math.min(10, Math.max(1, Number(aiExtraction?.units_required) || 1)),
+    hospitalName: cleanExtracted(aiExtraction?.hospital_name),
+    hospitalAddress: cleanExtracted(aiExtraction?.hospital_address),
     city:
-      aiExtraction?.city ||
+      cleanExtracted(aiExtraction?.city) ||
       (currentUser.city && currentUser.city !== 'Set Location' ? currentUser.city : ''),
     lat: currentUser.lat ?? 17.4156,
     lng: currentUser.lng ?? 78.4092,
-    reason: aiExtraction?.reason || '',
+    reason: cleanExtracted(aiExtraction?.reason),
     requiredDate:
-      aiExtraction?.required_date || new Date().toISOString().slice(0, 10),
-    requiredTime: aiExtraction?.required_time || '18:00',
-    urgency: aiExtraction?.urgency || 'urgent',
-    contactName: aiExtraction?.contact_name || '',
-    contactNumber: aiExtraction?.contact_number || '',
-    additionalInstructions: aiExtraction?.additional_instructions || '',
+      cleanExtracted(aiExtraction?.required_date) || new Date().toISOString().slice(0, 10),
+    requiredTime: cleanExtracted(aiExtraction?.required_time),
+    urgency: ['critical', 'urgent', 'normal'].includes(
+      cleanExtracted(aiExtraction?.urgency).toLowerCase()
+    )
+      ? cleanExtracted(aiExtraction?.urgency).toLowerCase()
+      : 'urgent',
+    contactName: cleanExtracted(aiExtraction?.contact_name),
+    contactNumber: cleanExtracted(aiExtraction?.contact_number),
+    additionalInstructions: cleanExtracted(aiExtraction?.additional_instructions),
   });
   const [locating, setLocating] = useState(false);
 

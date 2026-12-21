@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
   Award,
@@ -12,10 +12,12 @@ import {
   Phone,
   ShieldCheck,
   Sparkles,
+  User,
 } from 'lucide-react';
 import { useBloodLink } from '../../context/BloodLinkContext';
 import { mapFirebaseAuthError } from '../../lib/firebase';
 import { BLOOD_GROUPS } from '../../utils/compatibility';
+import { compressAvatarToDataUrl } from '../../utils/imageCompress';
 
 export function SplashView() {
   const { navigate } = useBloodLink();
@@ -359,21 +361,60 @@ export function LoginView() {
 
 export function SignupView() {
   const { navigate, isFirebaseConfigured, signUpWithFirebase } = useBloodLink();
+  const photoInputRef = useRef(null);
+  const [photoUrl, setPhotoUrl] = useState('');
+  const [photoLoading, setPhotoLoading] = useState(false);
   const [fullName, setFullName] = useState('');
   const [mobile, setMobile] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [signupError, setSignupError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+
+  const passwordRules = [
+    { label: 'At least 8 characters', ok: password.length >= 8 },
+    { label: '1 uppercase letter (A-Z)', ok: /[A-Z]/.test(password) },
+    { label: '1 lowercase letter (a-z)', ok: /[a-z]/.test(password) },
+    { label: '1 number (0-9)', ok: /[0-9]/.test(password) },
+    { label: '1 special character (!@#$%^&*...)', ok: /[^A-Za-z0-9]/.test(password) },
+  ];
+  const isStrongPassword = passwordRules.every((r) => r.ok);
+  const passwordsMatch = password.length > 0 && password === confirmPassword;
+
+  const handlePhotoChange = async (file) => {
+    if (!file) return;
+    setSignupError('');
+    setPhotoLoading(true);
+    try {
+      const compressed = await compressAvatarToDataUrl(file, 180, 0.72);
+      setPhotoUrl(compressed);
+    } catch (err) {
+      setSignupError(err instanceof Error ? err.message : 'Unable to process profile photo.');
+    } finally {
+      setPhotoLoading(false);
+    }
+  };
 
   const handleSignup = async (e) => {
     e.preventDefault();
     if (!acceptedTerms) return;
     setSignupError('');
-    if (password.length < 8) {
-      setSignupError('Password must be at least 8 characters.');
+    if (!photoUrl) {
+      setSignupError('Profile photo is mandatory. Please upload your photo to continue.');
+      return;
+    }
+    if (!isStrongPassword) {
+      setSignupError(
+        'Password must be strong: 8+ characters, uppercase, lowercase, number, and a special character.'
+      );
+      return;
+    }
+    if (password !== confirmPassword) {
+      setSignupError('Passwords do not match. Please enter the same password in both fields.');
       return;
     }
     setSubmitting(true);
@@ -383,6 +424,7 @@ export function SignupView() {
         password,
         fullName,
         mobileNumber: mobile,
+        photoUrl,
       });
     } catch (err) {
       setSignupError(mapFirebaseAuthError(err));
@@ -392,7 +434,7 @@ export function SignupView() {
   };
 
   return (
-    <div className="max-w-md mx-auto border border-gray-200 rounded-3xl bg-white p-6 sm:p-8 space-y-5 shadow-sm">
+    <div className="max-w-md mx-auto border border-gray-200 rounded-3xl bg-white p-5 sm:p-8 space-y-5 shadow-sm">
       <div>
         <h1 className="text-2xl sm:text-3xl font-extrabold text-[#172033]">Create Account</h1>
         <p className="text-sm text-slate-500 mt-1.5">
@@ -417,6 +459,41 @@ export function SignupView() {
       )}
 
       <form onSubmit={handleSignup} className="space-y-4">
+        {/* Mandatory Profile Photo Picker */}
+        <div className="flex flex-col items-center gap-2 p-4 rounded-2xl bg-[#F6F7F9] border border-dashed border-gray-300">
+          <button
+            type="button"
+            onClick={() => photoInputRef.current?.click()}
+            className={`relative w-20 h-20 rounded-full overflow-hidden border-2 flex items-center justify-center bg-white shadow-sm ${
+              photoUrl ? 'border-emerald-500' : 'border-[#D92332]'
+            }`}
+            aria-label="Upload profile photo"
+          >
+            {photoUrl ? (
+              <img src={photoUrl} alt="Profile preview" className="w-full h-full object-cover" />
+            ) : (
+              <User className="w-9 h-9 text-slate-400" />
+            )}
+            <span className="absolute bottom-0 inset-x-0 bg-[#172033]/80 text-white text-[9px] font-bold py-0.5 flex items-center justify-center gap-0.5">
+              <Camera className="w-2.5 h-2.5" />
+              {photoUrl ? 'Change' : 'Add'}
+            </span>
+          </button>
+          <input
+            ref={photoInputRef}
+            type="file"
+            accept="image/*"
+            className="hidden"
+            onChange={(e) => handlePhotoChange(e.target.files?.[0])}
+          />
+          <p className="text-xs font-bold text-[#172033]">
+            Profile Photo <span className="text-[#D92332]">* (Mandatory)</span>
+          </p>
+          <p className="text-[11px] text-slate-500 text-center">
+            {photoLoading ? 'Compressing photo...' : photoUrl ? 'Photo uploaded ✓' : 'Tap above to choose a clear photo'}
+          </p>
+        </div>
+
         <input
           type="text"
           required
@@ -444,26 +521,92 @@ export function SignupView() {
           onChange={(e) => setEmail(e.target.value)}
           className="w-full rounded-xl border border-gray-200 bg-[#F6F7F9] px-4 py-3 text-[15px]"
         />
-        <div className="relative">
-          <input
-            type={showPassword ? 'text' : 'password'}
-            required
-            minLength={8}
-            maxLength={128}
-            placeholder="Password (min 8 characters)"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            className="w-full rounded-xl border border-gray-200 bg-[#F6F7F9] pl-4 pr-12 py-3 text-[15px]"
-          />
-          <button
-            type="button"
-            onClick={() => setShowPassword((v) => !v)}
-            aria-label={showPassword ? 'Hide password' : 'Show password'}
-            className="absolute right-3 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-slate-500 hover:text-[#172033]"
-          >
-            {showPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
-          </button>
+
+        {/* Password Field 1 */}
+        <div className="space-y-1.5">
+          <label className="text-xs font-semibold text-slate-700 block">
+            Create Strong Password *
+          </label>
+          <div className="relative">
+            <input
+              type={showPassword ? 'text' : 'password'}
+              required
+              minLength={8}
+              maxLength={128}
+              placeholder="e.g., Blood@2026"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              className="w-full rounded-xl border border-gray-200 bg-[#F6F7F9] pl-4 pr-12 py-3 text-[15px] focus:outline-none focus:border-[#D92332]"
+            />
+            <button
+              type="button"
+              onClick={() => setShowPassword((v) => !v)}
+              aria-label={showPassword ? 'Hide password' : 'Show password'}
+              className="absolute right-3 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-slate-500 hover:text-[#172033]"
+            >
+              {showPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
+            </button>
+          </div>
+          {password.length > 0 && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 pt-1 px-1">
+              {passwordRules.map((rule) => (
+                <p
+                  key={rule.label}
+                  className={`text-[11px] font-semibold flex items-center gap-1 ${
+                    rule.ok ? 'text-emerald-700' : 'text-slate-500'
+                  }`}
+                >
+                  <span>{rule.ok ? '✓' : '○'}</span>
+                  {rule.label}
+                </p>
+              ))}
+            </div>
+          )}
         </div>
+
+        {/* Password Field 2 (Confirm) */}
+        <div className="space-y-1.5">
+          <label className="text-xs font-semibold text-slate-700 block">
+            Confirm Password *
+          </label>
+          <div className="relative">
+            <input
+              type={showConfirmPassword ? 'text' : 'password'}
+              required
+              minLength={8}
+              maxLength={128}
+              placeholder="Re-enter your password"
+              value={confirmPassword}
+              onChange={(e) => setConfirmPassword(e.target.value)}
+              className={`w-full rounded-xl border bg-[#F6F7F9] pl-4 pr-12 py-3 text-[15px] focus:outline-none ${
+                confirmPassword.length === 0
+                  ? 'border-gray-200 focus:border-[#D92332]'
+                  : passwordsMatch
+                    ? 'border-emerald-500'
+                    : 'border-[#D92332]'
+              }`}
+            />
+            <button
+              type="button"
+              onClick={() => setShowConfirmPassword((v) => !v)}
+              aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+              className="absolute right-3 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-slate-500 hover:text-[#172033]"
+            >
+              {showConfirmPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
+            </button>
+          </div>
+          {confirmPassword.length > 0 && !passwordsMatch && (
+            <p className="text-[11px] font-semibold text-[#D92332]">
+              Passwords do not match.
+            </p>
+          )}
+          {passwordsMatch && (
+            <p className="text-[11px] font-semibold text-emerald-700">
+              ✓ Passwords match
+            </p>
+          )}
+        </div>
+
         <label className="flex items-start gap-2.5 text-sm text-slate-600 cursor-pointer pt-1">
           <input
             type="checkbox"
@@ -479,7 +622,7 @@ export function SignupView() {
         </label>
         <button
           type="submit"
-          disabled={!acceptedTerms || submitting}
+          disabled={!acceptedTerms || submitting || photoLoading}
           className="w-full py-3.5 rounded-xl bg-[#D92332] hover:bg-[#B91C28] disabled:opacity-50 text-white text-sm sm:text-base font-bold shadow-sm"
         >
           {submitting ? 'Creating Account...' : 'Create Account'}
@@ -630,14 +773,70 @@ export function ProfileSetupView() {
   } = useBloodLink();
   const myDonor = donors.find((d) => d.userId === currentUser.id);
   const isAvailable = myDonor ? myDonor.available : true;
+  const setupPhotoRef = useRef(null);
+  const [setupError, setSetupError] = useState('');
+
+  const handleSetupPhoto = async (file) => {
+    if (!file) return;
+    setSetupError('');
+    try {
+      const compressed = await compressAvatarToDataUrl(file, 180, 0.72);
+      await updateCurrentUser({ photoUrl: compressed });
+      showToast('Photo Updated', 'Your profile picture has been saved.', 'success');
+    } catch (err) {
+      setSetupError(err instanceof Error ? err.message : 'Unable to upload photo.');
+    }
+  };
 
   return (
-    <div className="max-w-2xl mx-auto border border-gray-200 rounded-3xl bg-white p-7 space-y-5">
+    <div className="max-w-2xl mx-auto border border-gray-200 rounded-3xl bg-white p-5 sm:p-7 space-y-5">
       <div>
         <h1 className="text-xl font-extrabold text-[#172033]">Complete Your Profile</h1>
         <p className="text-xs text-slate-500 mt-1">
-          Set your blood group, phone number, and city to receive live emergency alerts.
+          Upload your profile photo and set your blood group, phone number, and city.
         </p>
+      </div>
+
+      {setupError && (
+        <div role="alert" className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs font-semibold text-[#D92332]">
+          {setupError}
+        </div>
+      )}
+
+      <div className="flex items-center gap-4 p-4 rounded-2xl bg-[#F6F7F9] border border-gray-200">
+        <button
+          type="button"
+          onClick={() => setupPhotoRef.current?.click()}
+          className={`relative w-16 h-16 rounded-full overflow-hidden border-2 flex items-center justify-center bg-white shrink-0 ${
+            currentUser.photoUrl ? 'border-emerald-500' : 'border-[#D92332]'
+          }`}
+        >
+          {currentUser.photoUrl ? (
+            <img src={currentUser.photoUrl} alt={currentUser.fullName} className="w-full h-full object-cover" />
+          ) : (
+            <User className="w-7 h-7 text-slate-400" />
+          )}
+        </button>
+        <div className="min-w-0 flex-1">
+          <p className="text-sm font-bold text-[#172033]">
+            Profile Photo <span className="text-[#D92332]">*</span>
+          </p>
+          <p className="text-xs text-slate-500">Mandatory for donor &amp; requester verification.</p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setupPhotoRef.current?.click()}
+          className="px-3.5 py-2 rounded-xl bg-white border border-gray-200 text-xs font-bold shrink-0"
+        >
+          {currentUser.photoUrl ? 'Change' : 'Upload'}
+        </button>
+        <input
+          ref={setupPhotoRef}
+          type="file"
+          accept="image/*"
+          className="hidden"
+          onChange={(e) => handleSetupPhoto(e.target.files?.[0])}
+        />
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <input
@@ -709,6 +908,10 @@ export function ProfileSetupView() {
       <button
         type="button"
         onClick={async () => {
+          if (!currentUser.photoUrl) {
+            setSetupError('Please upload your mandatory profile photo before continuing.');
+            return;
+          }
           await updateCurrentUser({ profileCompleted: true });
           showToast('Profile Saved', 'Welcome to BloodLink.', 'success');
           navigate('home');

@@ -306,8 +306,16 @@ function BloodLinkShell() {
                   onClick={() => setAccountMenuOpen((o) => !o)}
                   className="flex items-center gap-1.5 pl-1.5 pr-2.5 py-1 rounded-xl bg-[#172033] text-white text-xs font-bold"
                 >
-                  <span className="w-7 h-7 rounded-lg bg-[#D92332] flex items-center justify-center text-[11px] font-extrabold">
-                    {currentUser.avatarInitials}
+                  <span className="w-7 h-7 rounded-lg bg-[#D92332] flex items-center justify-center text-[11px] font-extrabold overflow-hidden shrink-0">
+                    {currentUser.photoUrl ? (
+                      <img
+                        src={currentUser.photoUrl}
+                        alt={currentUser.fullName}
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      currentUser.avatarInitials
+                    )}
                   </span>
                   <span className="hidden sm:inline capitalize">{currentUser.activeRole}</span>
                   <ChevronDown className="w-3.5 h-3.5 opacity-80" />
@@ -407,6 +415,16 @@ function BloodLinkShell() {
                         </button>
                       </>
                     )}
+                    <button
+                      onClick={() => {
+                        navigate('hero-profile');
+                        setAccountMenuOpen(false);
+                      }}
+                      className="w-full px-3 py-2 rounded-xl text-left text-xs font-semibold hover:bg-[#F6F7F9] flex items-center gap-2"
+                    >
+                      <Award className="w-3.5 h-3.5 text-[#D92332]" />
+                      Hero &amp; Certificates
+                    </button>
                     <button
                       onClick={() => {
                         navigate('user-profile');
