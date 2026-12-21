@@ -1047,6 +1047,7 @@ export function BloodLinkProvider({ children }) {
             ? draftRequest.uploadedImagePreview
             : null,
         status: 'broadcasting',
+        broadcastStatus: 'queued',
         notifiedDonorCount: 0,
         createdAt: nowIso,
         updatedAt: nowIso,
@@ -1064,58 +1065,7 @@ export function BloodLinkProvider({ children }) {
       }));
 
       if (liveMode && db) {
-        let recipientList = [];
-        try {
-          const [donorsSnap, relayStore] = await Promise.all([
-            withTimeout(getDocs(collection(db, 'donors')), 10000, 'Fetch donors').catch(() => null),
-            fetchRelayStore(),
-          ]);
-          const fsDonors = donorsSnap
-            ? donorsSnap.docs.map((d) => ({ ...d.data(), id: d.id }))
-            : [];
-          const relayDonors = Array.isArray(relayStore?.donors) ? relayStore.donors : [];
-          const merged = mergeById(mergeById(donors, fsDonors), relayDonors);
-          const uniqueRecipients = new Map();
-          for (const d of merged) {
-            const rid = d?.userId || d?.id;
-            if (!rid || rid === currentUser.id || uniqueRecipients.has(rid)) continue;
-            if (d.available === false || d.notificationsEnabled === false) continue;
-            if (!isDonorCompatible(d.bloodGroup || '', newReq.bloodGroup)) continue;
-            if (!isValidCoordinates(d.lat, d.lng)) continue;
-            const distKm = haversineDistanceKm(hospitalLat, hospitalLng, d.lat, d.lng);
-            if (distKm !== null && distKm <= radiusKm) {
-              uniqueRecipients.set(rid, { ...d, distanceKm: distKm });
-            }
-          }
-          recipientList = Array.from(uniqueRecipients.values());
-        } catch {
-          recipientList = [];
-        }
-
-        newReq.notifiedDonorCount = recipientList.length;
-
-        const generatedNotifs = recipientList.map((recipient) => {
-          const recipientId = recipient.userId || recipient.id;
-          const notifId = `not_${reqId}_${recipientId}`;
-          return {
-            id: notifId,
-            eventType: 'compatible_blood_emergency',
-            senderId: currentUser.id,
-            recipientUserId: recipientId,
-            category: 'Emergency blood requests',
-            title: `BLOOD NEEDED - ${newReq.urgency.toUpperCase()} (${newReq.bloodGroup})`,
-            message: `${newReq.unitsRequired} unit(s) at ${newReq.hospitalName} (~${Math.round(
-              recipient.distanceKm
-            )} km away). Compatible donors needed!`,
-            requestId: reqId,
-            targetScreen: 'request-details',
-            distanceKm: recipient.distanceKm,
-            deliveryStatus: 'pending_push',
-            isRead: false,
-            createdAt: nowIso,
-          };
-        });
-
+        // STEP 1-3: Persist request + unit slots FIRST (fast, idempotent — no waiting on donor fan-out!)
         let persisted = false;
         try {
           const requestBatch = writeBatch(db);
@@ -1123,20 +1073,17 @@ export function BloodLinkProvider({ children }) {
           for (const unit of newUnits) {
             requestBatch.set(doc(db, 'request_units', unit.id), unit);
           }
-          await withTimeout(requestBatch.commit(), 15000, 'Firestore request broadcast');
+          await withTimeout(requestBatch.commit(), 10000, 'Saving blood request');
           persisted = true;
         } catch (err) {
           logger.error('firestore_publish_request_error', err);
-          // Verify whether Firestore actually committed despite slow ACK / timeout
           try {
             const existingSnap = await withTimeout(
               getDoc(doc(db, 'blood_requests', reqId)),
-              6000,
+              5000,
               'Verify request write'
             );
-            if (existingSnap.exists()) {
-              persisted = true;
-            }
+            if (existingSnap.exists()) persisted = true;
           } catch {
             persisted = false;
           }
@@ -1147,50 +1094,122 @@ export function BloodLinkProvider({ children }) {
                 ? 'Firestore permission denied. Publish firestore.rules in Firebase Console.'
                 : err instanceof Error
                   ? `${err.message}. Check your internet connection and tap Retry.`
-                  : 'Network error while broadcasting request. Tap Retry.';
-            showToast('Broadcast Failed', reason, 'error');
+                  : 'Network error while saving request. Tap Retry.';
+            showToast('Save Failed', reason, 'error');
             return null;
           }
         }
 
-        // Send notifications in a separate idempotent batch so request remains live
-        if (generatedNotifs.length > 0) {
-          try {
-            const notifBatch = writeBatch(db);
-            for (const n of generatedNotifs) {
-              notifBatch.set(doc(db, 'notifications', n.id), n);
-            }
-            await withTimeout(notifBatch.commit(), 12000, 'Firestore notifications');
-          } catch (err) {
-            logger.error('firestore_notifications_batch_error', err);
-          }
-        }
-
-        setRequests((prev) => sortByIsoDesc(mergeById(prev, [newReq]), 'createdAt'));
+        // STEP 4: Confirm immediately & navigate without blocking on notification delivery
+        const savedSendingReq = { ...newReq, broadcastStatus: 'sending' };
+        setRequests((prev) => sortByIsoDesc(mergeById(prev, [savedSendingReq]), 'createdAt'));
         setRequestUnits((prev) => mergeById(prev, newUnits));
         setSelectedRequestId(reqId);
-        // Reset draft idempotency key for the next brand-new request
         setDraftRequest(makeDefaultDraft(currentUser));
-
-        postRelayStore({
-          requests: [newReq],
-          requestUnits: newUnits,
-          notifications: generatedNotifs,
-        });
-
-        appendAudit(
-          'REQUEST_PUBLISHED',
-          `blood_requests/${reqId}`,
-          `Broadcast ${newReq.bloodGroup} (${safeUnits}U) to ${recipientList.length} user(s).`
-        );
         showToast(
-          'Blood Request Broadcast',
-          recipientList.length > 0
-            ? `Sent live to ${recipientList.length} registered member(s).`
-            : 'Request is live! No other registered donors found yet.',
+          'Request Published',
+          'Saved to BloodLink. Sending nearby notifications in the background...',
           'success'
         );
-        return newReq;
+
+        // STEP 5: Async non-blocking background fan-out (never blocks UI confirmation!)
+        (async () => {
+          try {
+            const [donorsSnap, relayStore] = await Promise.all([
+              withTimeout(getDocs(collection(db, 'donors')), 10000, 'Fetch donors').catch(() => null),
+              fetchRelayStore(),
+            ]);
+            const fsDonors = donorsSnap
+              ? donorsSnap.docs.map((d) => ({ ...d.data(), id: d.id }))
+              : [];
+            const relayDonors = Array.isArray(relayStore?.donors) ? relayStore.donors : [];
+            const merged = mergeById(mergeById(donors, fsDonors), relayDonors);
+            const uniqueRecipients = new Map();
+            for (const d of merged) {
+              const rid = d?.userId || d?.id;
+              if (!rid || rid === currentUser.id || uniqueRecipients.has(rid)) continue;
+              if (d.available === false || d.notificationsEnabled === false) continue;
+              if (!isDonorCompatible(d.bloodGroup || '', newReq.bloodGroup)) continue;
+              if (!isValidCoordinates(d.lat, d.lng)) continue;
+              const distKm = haversineDistanceKm(hospitalLat, hospitalLng, d.lat, d.lng);
+              if (distKm !== null && distKm <= radiusKm) {
+                uniqueRecipients.set(rid, { ...d, distanceKm: distKm });
+              }
+            }
+            const recipientList = Array.from(uniqueRecipients.values());
+
+            const generatedNotifs = recipientList.map((recipient) => {
+              const recipientId = recipient.userId || recipient.id;
+              const notifId = `not_${reqId}_${recipientId}`;
+              return {
+                id: notifId,
+                eventType: 'compatible_blood_emergency',
+                senderId: currentUser.id,
+                recipientUserId: recipientId,
+                category: 'Emergency blood requests',
+                title: `BLOOD NEEDED - ${newReq.urgency.toUpperCase()} (${newReq.bloodGroup})`,
+                message: `${newReq.unitsRequired} unit(s) at ${newReq.hospitalName} (~${Math.round(
+                  recipient.distanceKm
+                )} km away). Compatible donors needed!`,
+                requestId: reqId,
+                targetScreen: 'request-details',
+                distanceKm: recipient.distanceKm,
+                deliveryStatus: 'pending_push',
+                isRead: false,
+                createdAt: nowIso,
+              };
+            });
+
+            if (generatedNotifs.length > 0) {
+              const notifBatch = writeBatch(db);
+              for (const n of generatedNotifs) {
+                notifBatch.set(doc(db, 'notifications', n.id), n);
+              }
+              await withTimeout(notifBatch.commit(), 12000, 'Queue notifications');
+            }
+
+            const finalBroadcastStatus =
+              recipientList.length > 0 ? 'sent' : 'no_eligible_donors';
+            await updateDoc(doc(db, 'blood_requests', reqId), {
+              broadcastStatus: finalBroadcastStatus,
+              notifiedDonorCount: recipientList.length,
+              updatedAt: new Date().toISOString(),
+            }).catch(() => null);
+
+            setRequests((prev) =>
+              prev.map((r) =>
+                r.id === reqId
+                  ? {
+                      ...r,
+                      broadcastStatus: finalBroadcastStatus,
+                      notifiedDonorCount: recipientList.length,
+                    }
+                  : r
+              )
+            );
+            postRelayStore({
+              requests: [{ ...newReq, broadcastStatus: finalBroadcastStatus, notifiedDonorCount: recipientList.length }],
+              requestUnits: newUnits,
+              notifications: generatedNotifs,
+            });
+            appendAudit(
+              'REQUEST_PUBLISHED',
+              `blood_requests/${reqId}`,
+              `Saved ${newReq.bloodGroup} (${safeUnits}U); queued ${recipientList.length} alert(s).`
+            );
+          } catch (bgErr) {
+            logger.error('async_notification_fanout_error', bgErr);
+            await updateDoc(doc(db, 'blood_requests', reqId), {
+              broadcastStatus: 'failed',
+              updatedAt: new Date().toISOString(),
+            }).catch(() => null);
+            setRequests((prev) =>
+              prev.map((r) => (r.id === reqId ? { ...r, broadcastStatus: 'failed' } : r))
+            );
+          }
+        })();
+
+        return savedSendingReq;
       }
 
       const matchedDonors = donors.filter(

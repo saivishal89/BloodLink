@@ -3,6 +3,28 @@ import { isValidBloodGroup } from '@/lib/compatibility';
 import { checkRateLimit, getClientIp } from '@/lib/rateLimit';
 import { AiExtractionResult } from '@/types/bloodlink';
 
+export const runtime = 'nodejs';
+export const dynamic = 'force-dynamic';
+
+const JSON_HEADERS = {
+  'Cache-Control': 'no-store, no-cache, must-revalidate',
+  'Content-Type': 'application/json; charset=utf-8',
+};
+
+export async function OPTIONS() {
+  return new NextResponse(null, { status: 204, headers: { 'Cache-Control': 'no-store' } });
+}
+
+export async function GET() {
+  return NextResponse.json(
+    {
+      error: 'Method not allowed. Send a POST request with imageDataUrl or text.',
+      status: 'error',
+    },
+    { status: 405, headers: JSON_HEADERS }
+  );
+}
+
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
 const ALLOWED_MIME_TYPES = new Set([
   'image/png',
@@ -310,31 +332,32 @@ export async function POST(req: NextRequest) {
         ? Math.min(100, Math.max(0, Math.round(parsedConfidence)))
         : 0;
 
-      return NextResponse.json(
-        {
-          patient_name: sanitizeText(parsed.patient_name, 120),
-          blood_group: validBg,
-          units_required: safeUnits,
-          hospital_name: sanitizeText(parsed.hospital_name, 180),
-          hospital_address: sanitizeText(parsed.hospital_address, 240),
-          city: sanitizeText(parsed.city, 80),
-          reason: sanitizeText(parsed.reason, 240),
-          required_date: sanitizeText(parsed.required_date, 20),
-          required_time: sanitizeText(parsed.required_time, 20),
-          urgency: safeUrgency,
-          contact_name: sanitizeText(parsed.contact_name, 120),
-          contact_number: sanitizeText(parsed.contact_number, 32),
-          additional_instructions: sanitizeText(
-            (parsed as Record<string, unknown>).additional_instructions,
-            240
-          ),
-          missing_fields: missingFields,
-          uncertain_fields: uncertainFields,
-          confidence: safeConfidence,
-          mode: 'groq_live',
-        },
-        { headers: noStoreHeaders }
-      );
+      const extractedPayload = {
+        patient_name: sanitizeText(parsed.patient_name, 120),
+        blood_group: validBg,
+        units_required: safeUnits,
+        hospital_name: sanitizeText(parsed.hospital_name, 180),
+        hospital_address: sanitizeText(parsed.hospital_address, 240),
+        city: sanitizeText(parsed.city, 80),
+        reason: sanitizeText(parsed.reason, 240),
+        required_date: sanitizeText(parsed.required_date, 20),
+        required_time: sanitizeText(parsed.required_time, 20),
+        urgency: safeUrgency,
+        contact_name: sanitizeText(parsed.contact_name, 120),
+        contact_number: sanitizeText(parsed.contact_number, 32),
+        additional_instructions: sanitizeText(
+          (parsed as Record<string, unknown>).additional_instructions,
+          240
+        ),
+        missing_fields: missingFields,
+        uncertain_fields: uncertainFields,
+        confidence: safeConfidence,
+        extractionStatus:
+          validBg && (parsed.hospital_name || parsed.patient_name) ? 'success' : 'partial',
+        mode: 'groq_live',
+      };
+
+      return NextResponse.json(extractedPayload, { status: 200, headers: JSON_HEADERS });
     }
 
     return NextResponse.json(

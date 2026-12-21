@@ -19,80 +19,14 @@ import {
 } from '../../utils/compatibility';
 import {
   buildGoogleMapsDirectionsUrl,
-  buildOsmEmbedUrl,
-  getBrowserLocation,
-  hasGoogleMapsKey,
   haversineDistanceKm,
   isValidCoordinates,
-  searchPlacesNominatim,
 } from '../../utils/geo';
+import { GoogleHospitalPicker } from '../maps/GoogleHospitalPicker';
 import { DemoBanner, StatusBadge, UnitDots, UrgencyTag } from '../ui/BloodLinkUi';
 
 export function ManualRequestView() {
   const { draftRequest, setDraftRequest, navigate, showToast } = useBloodLink();
-  const [mapQuery, setMapQuery] = useState('');
-  const [searchResults, setSearchResults] = useState([]);
-  const [searchingMap, setSearchingMap] = useState(false);
-
-  const handleSearchHospital = async () => {
-    if (searchingMap) return;
-    const q = mapQuery.trim() || `${draftRequest.hospitalName} ${draftRequest.city}`.trim();
-    if (q.length < 3) {
-      showToast('Enter Hospital or Area', 'Type at least 3 characters to search on the map.', 'info');
-      return;
-    }
-    setSearchingMap(true);
-    setSearchResults([]);
-    try {
-      const results = await searchPlacesNominatim(q);
-      setSearchResults(results);
-      if (results.length === 0) {
-        showToast('No Matches Found', 'Try adding city or area name.', 'info');
-      }
-    } catch (err) {
-      showToast(
-        'Map Search Unavailable',
-        err instanceof Error ? err.message : 'Enter hospital address manually below.',
-        'error'
-      );
-    } finally {
-      setSearchingMap(false);
-    }
-  };
-
-  const handleSelectHospital = (place) => {
-    setDraftRequest((prev) => ({
-      ...prev,
-      hospitalPlaceId: place.id,
-      hospitalName: place.name,
-      hospitalAddress: place.address || place.displayName,
-      city: place.city || prev.city,
-      lat: place.lat,
-      lng: place.lng,
-    }));
-    setMapQuery(place.name);
-    setSearchResults([]);
-  };
-
-  const handleUseMyGps = async () => {
-    try {
-      const coords = await getBrowserLocation();
-      setDraftRequest((prev) => ({
-        ...prev,
-        lat: coords.lat,
-        lng: coords.lng,
-      }));
-      showToast('GPS Pin Updated', `Pinned coordinates ${coords.lat}, ${coords.lng}`, 'success');
-    } catch (err) {
-      showToast(
-        'GPS Unavailable',
-        err instanceof Error ? err.message : 'Allow browser location access.',
-        'error'
-      );
-    }
-  };
-
-  const osmPreview = buildOsmEmbedUrl(draftRequest.lat, draftRequest.lng, 0.015);
 
   return (
     <div className="max-w-4xl mx-auto space-y-5">
@@ -216,118 +150,59 @@ export function ManualRequestView() {
           </div>
         </div>
 
-        {/* Real Hospital Input + Live Map Search */}
-        <div className="p-4 rounded-2xl bg-[#F6F7F9] border border-gray-200 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-bold text-[#172033] flex items-center gap-1.5">
-              <MapPin className="w-4 h-4 text-[#D92332]" />
-              Hospital Location &amp; Map Pin
-            </span>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={handleUseMyGps}
-                className="px-2.5 py-1 rounded-lg bg-white border border-gray-200 text-[11px] font-bold text-[#172033] inline-flex items-center gap-1"
-              >
-                <LocateFixed className="w-3 h-3 text-[#D92332]" />
-                Use Current GPS
-              </button>
-              <StatusBadge
-                label={hasGoogleMapsKey() ? 'Google Maps Connected' : 'OpenStreetMap Search'}
-                tone={hasGoogleMapsKey() ? 'green' : 'amber'}
-              />
-            </div>
-          </div>
+        {/* Real Google Maps & Places Hospital Search */}
+        <GoogleHospitalPicker
+          initialQuery={draftRequest.hospitalName}
+          selectedHospital={{
+            placeId: draftRequest.hospitalPlaceId,
+            hospitalName: draftRequest.hospitalName,
+            hospitalAddress: draftRequest.hospitalAddress,
+            city: draftRequest.city,
+            lat: draftRequest.lat,
+            lng: draftRequest.lng,
+          }}
+          onSelectHospital={(place) =>
+            setDraftRequest((prev) => ({
+              ...prev,
+              hospitalPlaceId: place.placeId,
+              hospitalName: place.hospitalName || prev.hospitalName,
+              hospitalAddress: place.hospitalAddress || prev.hospitalAddress,
+              city: place.city || prev.city,
+              lat: place.lat,
+              lng: place.lng,
+            }))
+          }
+        />
 
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <div className="space-y-3 min-w-0">
-              <div className="flex items-stretch gap-2 w-full min-w-0">
-                <input
-                  type="text"
-                  placeholder="Search hospital or area (e.g., KIMS Begumpet)"
-                  value={mapQuery}
-                  onChange={(e) => {
-                    setMapQuery(e.target.value);
-                    if (e.target.value.trim().length === 0) setSearchResults([]);
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      handleSearchHospital();
-                    }
-                  }}
-                  className="min-w-0 flex-1 rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm"
-                />
-                <button
-                  type="button"
-                  onClick={handleSearchHospital}
-                  disabled={searchingMap}
-                  className="px-4 py-2.5 rounded-xl bg-[#172033] hover:bg-[#25324D] disabled:opacity-60 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shrink-0 whitespace-nowrap"
-                >
-                  <Search className="w-3.5 h-3.5" />
-                  {searchingMap ? 'Finding...' : 'Find'}
-                </button>
-              </div>
-
-              {searchResults.length > 0 && (
-                <div className="space-y-1.5 max-h-44 overflow-y-auto pr-0.5">
-                  {searchResults.map((place) => (
-                    <button
-                      key={place.id}
-                      type="button"
-                      onClick={() => handleSelectHospital(place)}
-                      className="w-full p-2.5 rounded-xl border border-gray-200 bg-white hover:border-[#D92332] text-left text-xs transition-colors"
-                    >
-                      <div className="font-bold text-[#172033] truncate">{place.name}</div>
-                      <div className="text-[11px] text-slate-500 line-clamp-2">
-                        {place.address || place.displayName}
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              <input
-                type="text"
-                required
-                placeholder="Hospital Name *"
-                value={draftRequest.hospitalName}
-                onChange={(e) =>
-                  setDraftRequest({ ...draftRequest, hospitalName: e.target.value })
-                }
-                className="w-full rounded-xl border border-gray-200 bg-white px-3.5 py-2.5 text-sm"
-              />
-              <input
-                type="text"
-                required
-                placeholder="Hospital Full Address *"
-                value={draftRequest.hospitalAddress}
-                onChange={(e) =>
-                  setDraftRequest({ ...draftRequest, hospitalAddress: e.target.value })
-                }
-                className="w-full rounded-xl border border-gray-200 bg-white px-3.5 py-2.5 text-sm"
-              />
-              <input
-                type="text"
-                required
-                placeholder="City *"
-                value={draftRequest.city}
-                onChange={(e) => setDraftRequest({ ...draftRequest, city: e.target.value })}
-                className="w-full rounded-xl border border-gray-200 bg-white px-3.5 py-2.5 text-sm"
-              />
-            </div>
-
-            {osmPreview && (
-              <div className="rounded-xl overflow-hidden border border-gray-200 bg-white min-h-[220px]">
-                <iframe
-                  title="Hospital map pin"
-                  src={osmPreview}
-                  className="w-full h-full min-h-[220px] border-0"
-                  loading="lazy"
-                />
-              </div>
-            )}
-          </div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <input
+            type="text"
+            required
+            placeholder="Hospital Name *"
+            value={draftRequest.hospitalName}
+            onChange={(e) =>
+              setDraftRequest({ ...draftRequest, hospitalName: e.target.value })
+            }
+            className="rounded-xl border border-gray-200 bg-[#F6F7F9] px-3.5 py-2.5 text-sm"
+          />
+          <input
+            type="text"
+            required
+            placeholder="Hospital Full Address *"
+            value={draftRequest.hospitalAddress}
+            onChange={(e) =>
+              setDraftRequest({ ...draftRequest, hospitalAddress: e.target.value })
+            }
+            className="rounded-xl border border-gray-200 bg-[#F6F7F9] px-3.5 py-2.5 text-sm"
+          />
+          <input
+            type="text"
+            required
+            placeholder="City *"
+            value={draftRequest.city}
+            onChange={(e) => setDraftRequest({ ...draftRequest, city: e.target.value })}
+            className="rounded-xl border border-gray-200 bg-[#F6F7F9] px-3.5 py-2.5 text-sm"
+          />
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -473,9 +348,9 @@ export function RequestPreviewView() {
         >
           <Radio className="w-4 h-4" />
           {publishing
-            ? 'Broadcasting Request...'
+            ? 'Saving request...'
             : publishFailed
-              ? 'Retry Broadcast Request'
+              ? 'Retry Saving Request'
               : 'Confirm & Broadcast Request'}
         </button>
       </div>
@@ -486,6 +361,18 @@ export function RequestPreviewView() {
 export function RequestPublishedView() {
   const { requests, selectedRequestId, navigate } = useBloodLink();
   const req = requests.find((r) => r.id === selectedRequestId) || requests[0];
+  const status = req?.broadcastStatus || 'queued';
+  const statusText =
+    status === 'sending'
+      ? `Sending nearby alerts within ${req?.radiusKm || 100} km...`
+      : status === 'sent'
+        ? `Queued in-app alerts for ${req?.notifiedDonorCount ?? 0} compatible donor(s) within ${req?.radiusKm || 100} km (FCM pushes sent by backend Cloud Functions when deployed).`
+        : status === 'no_eligible_donors'
+          ? `Request is live in Requests! No other compatible donors with GPS within ${req?.radiusKm || 100} km found right now.`
+          : status === 'failed'
+            ? 'Request is saved and live, but background notification queueing encountered an error.'
+            : `Request saved and queued for nearby alerts within ${req?.radiusKm || 100} km.`;
+
   return (
     <div className="max-w-lg mx-auto border border-gray-200 rounded-3xl bg-white p-8 text-center space-y-5">
       <div className="w-16 h-16 rounded-full bg-emerald-50 text-emerald-600 flex items-center justify-center mx-auto">
@@ -493,10 +380,27 @@ export function RequestPublishedView() {
       </div>
       <div>
         <h1 className="text-2xl font-extrabold text-[#172033]">Request Published</h1>
-        <p className="text-xs text-slate-600 mt-1">
-          Live broadcast dispatched to <strong>{req?.notifiedDonorCount ?? 0}</strong>{' '}
-          registered BloodLink user(s) in real time.
-        </p>
+        <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">{statusText}</p>
+        <div className="mt-3">
+          <StatusBadge
+            label={
+              status === 'sending'
+                ? 'Sending nearby notifications...'
+                : status === 'sent'
+                  ? `Notifications queued (${req?.notifiedDonorCount ?? 0})`
+                  : status === 'failed'
+                    ? 'Notification dispatch warning'
+                    : 'Request Saved'
+            }
+            tone={
+              status === 'sent'
+                ? 'green'
+                : status === 'failed'
+                  ? 'red'
+                  : 'amber'
+            }
+          />
+        </div>
       </div>
       <div className="flex flex-wrap justify-center gap-3">
         <button

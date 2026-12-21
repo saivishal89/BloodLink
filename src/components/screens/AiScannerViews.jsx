@@ -17,10 +17,10 @@ import { BLOOD_GROUPS, isValidBloodGroup } from '../../utils/compatibility';
 import {
   DEFAULT_EMERGENCY_RADIUS_KM,
   isValidCoordinates,
-  searchPlacesNominatim,
 } from '../../utils/geo';
 import { compressImageToDataUrl } from '../../utils/imageCompress';
 import { parseBloodRequestText } from '../../utils/textRequestParser';
+import { GoogleHospitalPicker } from '../maps/GoogleHospitalPicker';
 import { StatusBadge } from '../ui/BloodLinkUi';
 
 async function tryBrowserImageOcr(file) {
@@ -143,6 +143,7 @@ export function AiScannerUploadView() {
     }
 
     const rawText = await res.text();
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
     let json = null;
     try {
       json = rawText ? JSON.parse(rawText) : null;
@@ -154,23 +155,33 @@ export function AiScannerUploadView() {
       if (res.status === 413) {
         throw new Error('Image was too large for the server. Please crop or retry.');
       }
+      if (import.meta.env?.DEV) {
+        console.warn('[BloodLink OCR] Server error', { status: res.status, contentType });
+      }
       throw new Error(
-        json?.error || `AI scanner server error (HTTP ${res.status}). Please retry or use manual entry.`
+        json?.error || `AI scanner service error (HTTP ${res.status}). Please retry or use manual entry.`
       );
     }
 
     if (!json || typeof json !== 'object' || Array.isArray(json)) {
-      const looksLikeHtml = /^\s*<!doctype\s+html|^\s*<html/i.test(rawText);
-      if (looksLikeHtml) {
-        throw new Error(
-          `AI endpoint (${endpoint}) returned a web page instead of JSON. Check Vercel /api/(.*) routing to the Next.js service.`
-        );
+      const looksLikeHtml =
+        contentType.includes('text/html') || /^\s*<!doctype\s+html|^\s*<html/i.test(rawText);
+      if (import.meta.env?.DEV) {
+        console.warn('[BloodLink OCR] Non-JSON response', { endpoint, status: res.status, contentType, looksLikeHtml });
       }
-      throw new Error('AI scanner returned an empty or invalid response. Please retry or use manual entry.');
+      throw new Error(
+        looksLikeHtml
+          ? 'The OCR service is currently unreachable (received a web page instead of structured data). You can retry or enter the details manually.'
+          : 'The OCR service returned an empty or unreadable response. Please retry or enter details manually.'
+      );
     }
 
     if (json.error) {
       throw new Error(String(json.error));
+    }
+
+    if (json.extractionStatus === 'error') {
+      throw new Error('Could not read text from this image. Please try a clearer screenshot or manual entry.');
     }
 
     return json;
@@ -651,13 +662,34 @@ export function AiReviewView() {
             )}
           </div>
 
-          <div className="border border-gray-200 rounded-2xl bg-[#172033] text-slate-100 p-4">
-            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-2">
-              Structured JSON Output
+          <div className="border border-gray-200 rounded-2xl bg-white p-4 space-y-2.5">
+            <p className="text-xs font-extrabold uppercase tracking-wider text-[#172033]">
+              Extraction Checklist
             </p>
-            <pre className="text-[10px] overflow-x-auto max-h-56">
-              {JSON.stringify(aiExtraction || {}, null, 2)}
-            </pre>
+            <div className="space-y-1.5 text-xs">
+              {[
+                { label: 'Patient Name', ok: Boolean(form.patientName.trim()) },
+                { label: 'Blood Group', ok: isValidBloodGroup(form.bloodGroup) },
+                { label: 'Units Required', ok: Number(form.unitsRequired) >= 1 },
+                { label: 'Hospital Name', ok: Boolean(form.hospitalName.trim()) },
+                {
+                  label: 'Verified Map Pin',
+                  ok: isValidCoordinates(form.lat, form.lng),
+                },
+                { label: 'Contact Phone', ok: Boolean(form.contactNumber.trim()) },
+              ].map((item) => (
+                <div key={item.label} className="flex items-center justify-between py-0.5">
+                  <span className="text-slate-600">{item.label}</span>
+                  <span
+                    className={`font-bold ${
+                      item.ok ? 'text-emerald-700' : 'text-[#D92332]'
+                    }`}
+                  >
+                    {item.ok ? '✓ Ready' : 'Needs Review'}
+                  </span>
+                </div>
+              ))}
+            </div>
           </div>
         </div>
 
@@ -772,30 +804,45 @@ export function AiReviewView() {
               />
             </div>
 
+            <div className="sm:col-span-2">
+              <GoogleHospitalPicker
+                compact
+                initialQuery={[form.hospitalName, form.city].filter(Boolean).join(' ')}
+                autoSearchQuery={form.hospitalName ? [form.hospitalName, form.city].filter(Boolean).join(' ') : ''}
+                selectedHospital={{
+                  placeId: form.hospitalPlaceId,
+                  hospitalName: form.hospitalName,
+                  hospitalAddress: form.hospitalAddress,
+                  city: form.city,
+                  lat: form.lat,
+                  lng: form.lng,
+                }}
+                onSelectHospital={(place) =>
+                  setForm((prev) => ({
+                    ...prev,
+                    hospitalPlaceId: place.placeId,
+                    hospitalName: place.hospitalName || prev.hospitalName,
+                    hospitalAddress: place.hospitalAddress || prev.hospitalAddress,
+                    city: place.city || prev.city,
+                    lat: place.lat,
+                    lng: place.lng,
+                  }))
+                }
+              />
+            </div>
+
             <div>
               <label className="text-xs font-semibold text-slate-700 block mb-1">
                 City *
               </label>
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  required
-                  placeholder="City"
-                  value={form.city}
-                  onChange={(e) => setForm({ ...form, city: e.target.value })}
-                  className="w-full rounded-xl border border-gray-200 bg-[#F6F7F9] px-3.5 py-2.5 text-sm"
-                />
-                <button
-                  type="button"
-                  onClick={handlePinHospital}
-                  disabled={locating}
-                  className="px-3 rounded-xl border border-gray-200 bg-[#F6F7F9] hover:bg-gray-200 text-xs font-bold shrink-0 inline-flex items-center gap-1"
-                  title="Locate hospital coordinates"
-                >
-                  <MapPin className="w-3.5 h-3.5 text-[#D92332]" />
-                  {locating ? '...' : 'Pin'}
-                </button>
-              </div>
+              <input
+                type="text"
+                required
+                placeholder="City"
+                value={form.city}
+                onChange={(e) => setForm({ ...form, city: e.target.value })}
+                className="w-full rounded-xl border border-gray-200 bg-[#F6F7F9] px-3.5 py-2.5 text-sm"
+              />
             </div>
 
             <div>
