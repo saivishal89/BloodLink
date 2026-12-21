@@ -223,14 +223,18 @@ export function LoginView() {
       <div>
         <h1 className="text-2xl sm:text-3xl font-extrabold text-[#172033]">Sign in to BloodLink</h1>
         <p className="text-sm text-slate-500 mt-1.5">
-          Sign in securely with Firebase Authentication.
+          Sign in securely to your BloodLink account.
         </p>
       </div>
 
-      {!isFirebaseConfigured && (
+      {!isFirebaseConfigured && import.meta.env?.DEV && (
+        <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+          Dev notice: Firebase config is missing in local environment.
+        </div>
+      )}
+      {!isFirebaseConfigured && !import.meta.env?.DEV && (
         <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-sm text-amber-900">
-          Add your <code className="font-mono font-bold">VITE_FIREBASE_*</code> keys in{' '}
-          <code className="font-mono font-bold">.env</code> to activate live Firebase login.
+          Sign-in service is temporarily unavailable. Please try again shortly.
         </div>
       )}
 
@@ -442,10 +446,14 @@ export function SignupView() {
         </p>
       </div>
 
-      {!isFirebaseConfigured && (
+      {!isFirebaseConfigured && import.meta.env?.DEV && (
+        <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+          Dev notice: Firebase config is missing in local environment.
+        </div>
+      )}
+      {!isFirebaseConfigured && !import.meta.env?.DEV && (
         <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-sm text-amber-900">
-          Add your <code className="font-mono font-bold">VITE_FIREBASE_*</code> keys in{' '}
-          <code className="font-mono font-bold">.env</code> to create real Firebase accounts.
+          Registration service is temporarily unavailable. Please try again shortly.
         </div>
       )}
 

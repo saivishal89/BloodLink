@@ -118,8 +118,11 @@ export function mapFirebaseAuthError(error) {
 
 function assertAuthReady() {
   if (!auth) {
+    if (import.meta.env?.DEV) {
+      console.warn('[BloodLink Auth] Missing VITE_FIREBASE_* keys in environment.');
+    }
     throw new Error(
-      'Firebase is not configured yet. Add VITE_FIREBASE_* keys to your .env file.'
+      'Sign-in service is temporarily unavailable. Please try again shortly.'
     );
   }
   return auth;
