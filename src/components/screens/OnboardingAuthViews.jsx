@@ -227,12 +227,12 @@ export function LoginView() {
         </p>
       </div>
 
-      {!isFirebaseConfigured && import.meta.env?.DEV && (
+      {!isFirebaseConfigured && import.meta.env.DEV && (
         <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
           Dev notice: Firebase config is missing in local environment.
         </div>
       )}
-      {!isFirebaseConfigured && !import.meta.env?.DEV && (
+      {!isFirebaseConfigured && !import.meta.env.DEV && (
         <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-sm text-amber-900">
           Sign-in service is temporarily unavailable. Please try again shortly.
         </div>
@@ -446,12 +446,12 @@ export function SignupView() {
         </p>
       </div>
 
-      {!isFirebaseConfigured && import.meta.env?.DEV && (
+      {!isFirebaseConfigured && import.meta.env.DEV && (
         <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
           Dev notice: Firebase config is missing in local environment.
         </div>
       )}
-      {!isFirebaseConfigured && !import.meta.env?.DEV && (
+      {!isFirebaseConfigured && !import.meta.env.DEV && (
         <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-sm text-amber-900">
           Registration service is temporarily unavailable. Please try again shortly.
         </div>

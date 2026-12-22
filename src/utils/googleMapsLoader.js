@@ -1,7 +1,7 @@
 let loaderPromise = null;
 
 export function getGoogleMapsApiKey() {
-  return String(import.meta.env?.VITE_GOOGLE_MAPS_API_KEY || '')
+  return String(import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '')
     .trim()
     .replace(/^['"]|['"]$/g, '');
 }

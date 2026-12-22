@@ -1,4 +1,4 @@
-const isProd = Boolean(import.meta?.env?.PROD);
+const isProd = Boolean(import.meta.env.PROD);
 
 function formatEntry(level, event, meta) {
   return {

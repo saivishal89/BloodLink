@@ -117,7 +117,7 @@ export function AiScannerUploadView() {
   };
 
   const callGroqEndpoint = async (payload) => {
-    const endpoint = import.meta.env?.VITE_AI_SCAN_ENDPOINT || '/api/ai/scan-request';
+    const endpoint = import.meta.env.VITE_AI_SCAN_ENDPOINT || '/api/ai/scan-request';
     const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
     if (firebaseUser?.getIdToken) {
       const token = await firebaseUser.getIdToken();
@@ -155,7 +155,7 @@ export function AiScannerUploadView() {
       if (res.status === 413) {
         throw new Error('Image was too large for the server. Please crop or retry.');
       }
-      if (import.meta.env?.DEV) {
+      if (import.meta.env.DEV) {
         console.warn('[BloodLink OCR] Server error', { status: res.status, contentType });
       }
       throw new Error(
@@ -166,7 +166,7 @@ export function AiScannerUploadView() {
     if (!json || typeof json !== 'object' || Array.isArray(json)) {
       const looksLikeHtml =
         contentType.includes('text/html') || /^\s*<!doctype\s+html|^\s*<html/i.test(rawText);
-      if (import.meta.env?.DEV) {
+      if (import.meta.env.DEV) {
         console.warn('[BloodLink OCR] Non-JSON response', { endpoint, status: res.status, contentType, looksLikeHtml });
       }
       throw new Error(

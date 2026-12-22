@@ -135,7 +135,7 @@ function withTimeout(promise, ms = 5000, label = 'Network request') {
   ]);
 }
 
-const IS_DEV_SERVER = Boolean(import.meta.env?.DEV);
+const IS_DEV_SERVER = Boolean(import.meta.env.DEV);
 
 async function fetchRelayStore() {
   if (!IS_DEV_SERVER) return null;

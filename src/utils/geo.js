@@ -209,7 +209,7 @@ export function buildGoogleMapsDirectionsUrl(destLat, destLng, originLat, origin
 }
 
 export function hasGoogleMapsKey() {
-  return Boolean(import.meta.env?.VITE_GOOGLE_MAPS_API_KEY);
+  return Boolean(import.meta.env.VITE_GOOGLE_MAPS_API_KEY);
 }
 
 function normalizeSegment(value) {

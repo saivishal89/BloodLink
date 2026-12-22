@@ -341,6 +341,11 @@ function localSyncPlugin() {
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
+  console.info('[BloodLink Build] Firebase env present:', {
+    apiKey: Boolean((env.VITE_FIREBASE_API_KEY || process.env.VITE_FIREBASE_API_KEY || '').trim()),
+    projectId: Boolean((env.VITE_FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || '').trim()),
+    appId: Boolean((env.VITE_FIREBASE_APP_ID || process.env.VITE_FIREBASE_APP_ID || '').trim()),
+  });
   return {
     plugins: [react(), groqScanPlugin(env), localSyncPlugin()],
   };
