@@ -402,9 +402,14 @@ export function GoogleHospitalPicker({
 
           try {
             const found = await new Promise((resolve, reject) => {
+              const timer = setTimeout(
+                () => reject(new Error('Google Places timeout')),
+                6000
+              );
               service.textSearch(
                 { query: formattedQuery, type: 'hospital' },
                 (items, status) => {
+                  clearTimeout(timer);
                   if (status === placesStatus.OK && Array.isArray(items)) {
                     resolve(items);
                   } else if (status === placesStatus.ZERO_RESULTS) {
@@ -441,7 +446,7 @@ export function GoogleHospitalPicker({
           } catch (placesErr) {
             const msg = placesErr instanceof Error ? placesErr.message : String(placesErr || '');
             console.warn('[BloodLink Maps] Places search failed; falling back to OpenStreetMap:', msg);
-            if (/REQUEST_DENIED|OVER_QUERY_LIMIT|INVALID_REQUEST/i.test(msg)) {
+            if (/REQUEST_DENIED|OVER_QUERY_LIMIT|INVALID_REQUEST|timeout/i.test(msg)) {
               setGmapsFailed(true);
               setMapsReady(false);
               setMapsError(

@@ -140,7 +140,11 @@ function groqScanPlugin(env) {
               return;
             }
 
-            model = env.GROQ_VISION_MODEL || 'meta-llama/llama-4-maverick-17b-128e-instruct';
+            const configuredVision = String(env.GROQ_VISION_MODEL || '').trim();
+            model =
+              !configuredVision || /llama-4-maverick|llama-4-scout|llama-3\.2-.*-vision/i.test(configuredVision)
+                ? 'qwen/qwen3.8-27b'
+                : configuredVision;
             messages = [
               { role: 'system', content: SYSTEM_PROMPT },
               {

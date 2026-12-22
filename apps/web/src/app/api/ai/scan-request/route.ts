@@ -243,9 +243,15 @@ export async function POST(req: NextRequest) {
     }
 
     if (dataUri || rawTextInput) {
+      const DEFAULT_VISION_MODEL = 'qwen/qwen3.8-27b';
+      const DEFAULT_TEXT_MODEL = 'openai/gpt-oss-120b';
+      const DEPRECATED_VISION_RE = /llama-4-maverick|llama-4-scout|llama-3\.2-.*-vision/i;
+      const configuredVision = (process.env.GROQ_VISION_MODEL || '').trim();
       const model = dataUri
-        ? process.env.GROQ_VISION_MODEL || 'meta-llama/llama-4-maverick-17b-128e-instruct'
-        : process.env.GROQ_TEXT_MODEL || 'openai/gpt-oss-120b';
+        ? !configuredVision || DEPRECATED_VISION_RE.test(configuredVision)
+          ? DEFAULT_VISION_MODEL
+          : configuredVision
+        : (process.env.GROQ_TEXT_MODEL || DEFAULT_TEXT_MODEL).trim() || DEFAULT_TEXT_MODEL;
 
       const messages = dataUri
         ? [
@@ -269,30 +275,57 @@ export async function POST(req: NextRequest) {
             },
           ];
 
-      const groqRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-        method: 'POST',
-        signal: AbortSignal.timeout(25_000),
-        headers: {
-          Authorization: `Bearer ${groqApiKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          model,
-          temperature: 0,
-          response_format: { type: 'json_object' },
-          messages,
-        }),
-      });
+      const callGroq = (targetModel: string) =>
+        fetch('https://api.groq.com/openai/v1/chat/completions', {
+          method: 'POST',
+          signal: AbortSignal.timeout(25_000),
+          headers: {
+            Authorization: `Bearer ${groqApiKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            model: targetModel,
+            temperature: 0,
+            response_format: { type: 'json_object' },
+            messages,
+          }),
+        });
+
+      let groqRes = await callGroq(model);
+      let groqErrText = '';
+      if (!groqRes.ok) {
+        groqErrText = await groqRes.text().catch(() => '');
+        const fallbackModel = dataUri ? DEFAULT_VISION_MODEL : DEFAULT_TEXT_MODEL;
+        if (
+          model !== fallbackModel &&
+          (groqRes.status === 404 || /model_decommissioned|model_not_found|decommissioned/i.test(groqErrText))
+        ) {
+          groqRes = await callGroq(fallbackModel);
+          groqErrText = groqRes.ok ? '' : await groqRes.text().catch(() => '');
+        }
+      }
 
       if (!groqRes.ok) {
+        console.error('Groq API error:', groqRes.status, model, groqErrText.slice(0, 300));
+        const friendlyError =
+          groqRes.status === 401
+            ? 'AI scanner service authentication failed. Please contact the administrator or use manual entry.'
+            : groqRes.status === 429
+              ? 'AI scanner is busy (rate limit reached). Please wait a few seconds and retry.'
+              : groqRes.status === 400
+                ? 'AI scanner could not read this image format. Try a clearer JPG/PNG or use manual entry.'
+                : 'AI scanner provider returned an error. Please retry or use manual entry.';
         return NextResponse.json(
-          { error: 'Groq vision service returned an error. Please retry or use manual entry.' },
+          { error: friendlyError },
           { status: 502, headers: noStoreHeaders }
         );
       }
 
       const groqData = await groqRes.json();
-      const rawContent = groqData?.choices?.[0]?.message?.content || '{}';
+      const rawContent = String(groqData?.choices?.[0]?.message?.content || '{}')
+        .replace(/<think>[\s\S]*?<\/think>/gi, '')
+        .replace(/^```(?:json)?\s*|\s*```$/gi, '')
+        .trim();
       let parsed: Partial<AiExtractionResult>;
       try {
         parsed = JSON.parse(rawContent) as Partial<AiExtractionResult>;
