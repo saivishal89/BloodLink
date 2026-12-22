@@ -70,6 +70,8 @@ export function GoogleHospitalPicker({
   compact = false,
 }) {
   const gmapsEnabled = hasGoogleMapsApiKey();
+  const [gmapsFailed, setGmapsFailed] = useState(false);
+  const useGoogleMaps = gmapsEnabled && !gmapsFailed;
   const mapContainerRef = useRef(null);
   const leafletContainerRef = useRef(null);
   const mapInstanceRef = useRef(null);
@@ -89,8 +91,28 @@ export function GoogleHospitalPicker({
   const [searchError, setSearchError] = useState('');
 
   useEffect(() => {
-    if (!gmapsEnabled) return undefined;
+    if (!useGoogleMaps) return undefined;
     let cancelled = false;
+    const prevAuthFailure = window.gm_authFailure;
+
+    const triggerFallback = (reason) => {
+      if (cancelled) return;
+      console.warn(
+        '[BloodLink Maps] Falling back to interactive OpenStreetMap:',
+        reason
+      );
+      setGmapsFailed(true);
+      setMapsReady(false);
+      setMapsError(
+        'Google Maps is unavailable right now — switched automatically to interactive OpenStreetMap.'
+      );
+    };
+
+    window.gm_authFailure = () => {
+      triggerFallback(
+        'Google Maps auth failure (check Billing, Maps JavaScript API, Places API, and HTTP referrer restrictions for this domain).'
+      );
+    };
 
     loadGoogleMapsPlacesApi()
       .then((gmaps) => {
@@ -119,8 +141,7 @@ export function GoogleHospitalPicker({
         setMapsError('');
       })
       .catch((err) => {
-        if (cancelled) return;
-        setMapsError(
+        triggerFallback(
           err instanceof Error
             ? err.message
             : 'Unable to load Google Maps JavaScript API.'
@@ -129,14 +150,15 @@ export function GoogleHospitalPicker({
 
     return () => {
       cancelled = true;
+      window.gm_authFailure = prevAuthFailure;
     };
     // Initialize map once per mount when Google Maps key is enabled
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [gmapsEnabled]);
+  }, [useGoogleMaps]);
 
-  // Free zero-key interactive Leaflet + OpenStreetMap multi-marker map when Google Maps key is unset
+  // Free zero-key interactive Leaflet + OpenStreetMap multi-marker map when Google Maps key is unset or rejected
   useEffect(() => {
-    if (gmapsEnabled) return undefined;
+    if (useGoogleMaps) return undefined;
     let cancelled = false;
 
     loadLeafletApi()
@@ -174,7 +196,7 @@ export function GoogleHospitalPicker({
       setLeafletReady(false);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [gmapsEnabled]);
+  }, [useGoogleMaps]);
 
   const clearMarkers = useCallback(() => {
     markersRef.current.forEach((m) => m.setMap(null));
@@ -292,7 +314,7 @@ export function GoogleHospitalPicker({
 
   // Sync interactive Leaflet markers (free zero-key mode)
   useEffect(() => {
-    if (gmapsEnabled || !leafletReady || !leafletMapRef.current || !window.L) return;
+    if (useGoogleMaps || !leafletReady || !leafletMapRef.current || !window.L) return;
     const L = window.L;
     const map = leafletMapRef.current;
 
@@ -355,7 +377,7 @@ export function GoogleHospitalPicker({
     } else if (latLngs.length === 1) {
       map.setView(latLngs[0], 15);
     }
-  }, [gmapsEnabled, leafletReady, results, selectedHospital, choosePlace]);
+  }, [useGoogleMaps, leafletReady, results, selectedHospital, choosePlace]);
 
   const runSearch = useCallback(
     async (rawQuery) => {
@@ -371,53 +393,65 @@ export function GoogleHospitalPicker({
 
       try {
         // Real Google Places Text Search (returns all matching branches — zero hardcoding)
-        if (gmapsEnabled && mapsReady && placesServiceRef.current && window.google?.maps) {
+        if (useGoogleMaps && mapsReady && placesServiceRef.current && window.google?.maps) {
           const service = placesServiceRef.current;
           const placesStatus = window.google.maps.places.PlacesServiceStatus;
           const formattedQuery = /hospital|clinic|medical|blood/i.test(q)
             ? q
             : `${q} hospital`;
 
-          const found = await new Promise((resolve, reject) => {
-            service.textSearch(
-              { query: formattedQuery, type: 'hospital' },
-              (items, status) => {
-                if (status === placesStatus.OK && Array.isArray(items)) {
-                  resolve(items);
-                } else if (status === placesStatus.ZERO_RESULTS) {
-                  resolve([]);
-                } else {
-                  reject(new Error(`Google Places search status: ${status}`));
+          try {
+            const found = await new Promise((resolve, reject) => {
+              service.textSearch(
+                { query: formattedQuery, type: 'hospital' },
+                (items, status) => {
+                  if (status === placesStatus.OK && Array.isArray(items)) {
+                    resolve(items);
+                  } else if (status === placesStatus.ZERO_RESULTS) {
+                    resolve([]);
+                  } else {
+                    reject(new Error(`Google Places search status: ${status}`));
+                  }
                 }
-              }
+              );
+            });
+
+            const normalizedList = dedupePlaces(
+              found.map((item) => {
+                const lat = Number(item.geometry?.location?.lat?.().toFixed(5));
+                const lng = Number(item.geometry?.location?.lng?.().toFixed(5));
+                const formatted = item.formatted_address || '';
+                return {
+                  id: item.place_id,
+                  name: item.name || q,
+                  address: normalizeHospitalAddress(item.name, formatted) || formatted,
+                  displayName: formatted,
+                  city: extractCityFromComponents(item.address_components, formatted),
+                  lat,
+                  lng,
+                };
+              })
             );
-          });
 
-          const normalizedList = dedupePlaces(
-            found.map((item) => {
-              const lat = Number(item.geometry?.location?.lat?.().toFixed(5));
-              const lng = Number(item.geometry?.location?.lng?.().toFixed(5));
-              const formatted = item.formatted_address || '';
-              return {
-                id: item.place_id,
-                name: item.name || q,
-                address: normalizeHospitalAddress(item.name, formatted) || formatted,
-                displayName: formatted,
-                city: extractCityFromComponents(item.address_components, formatted),
-                lat,
-                lng,
-              };
-            })
-          );
-
-          setResults(normalizedList);
-          if (normalizedList.length === 0) {
-            setSearchError('No matching hospitals found on Google Places. Try adding the city name.');
+            setResults(normalizedList);
+            if (normalizedList.length === 0) {
+              setSearchError('No matching hospitals found on Google Places. Try adding the city name.');
+            }
+            return;
+          } catch (placesErr) {
+            const msg = placesErr instanceof Error ? placesErr.message : String(placesErr || '');
+            console.warn('[BloodLink Maps] Places search failed; falling back to OpenStreetMap:', msg);
+            if (/REQUEST_DENIED|OVER_QUERY_LIMIT|INVALID_REQUEST/i.test(msg)) {
+              setGmapsFailed(true);
+              setMapsReady(false);
+              setMapsError(
+                'Google Maps is unavailable right now — switched automatically to interactive OpenStreetMap.'
+              );
+            }
           }
-          return;
         }
 
-        // Free OpenStreetMap Nominatim search when VITE_GOOGLE_MAPS_API_KEY is unset
+        // Free OpenStreetMap Nominatim search when Google Maps key is unset or unavailable
         const osmQuery = /hospital|clinic|medical|blood/i.test(q) ? q : `${q} hospital`;
         const [hospitalRows, exactRows] = await Promise.all([
           searchPlacesNominatim(osmQuery).catch(() => []),
@@ -436,7 +470,7 @@ export function GoogleHospitalPicker({
         setSearching(false);
       }
     },
-    [query, searching, gmapsEnabled, mapsReady]
+    [query, searching, useGoogleMaps, mapsReady]
   );
 
   // Auto-search once when OCR extracts a hospital name
@@ -471,7 +505,7 @@ export function GoogleHospitalPicker({
   const hasSelectedCoords =
     selectedHospital && isValidCoordinates(selectedHospital.lat, selectedHospital.lng);
   const osmPreview =
-    !gmapsEnabled && hasSelectedCoords
+    !useGoogleMaps && hasSelectedCoords
       ? buildOsmEmbedUrl(selectedHospital.lat, selectedHospital.lng, 0.015)
       : null;
 
@@ -494,19 +528,21 @@ export function GoogleHospitalPicker({
           </button>
       <StatusBadge
             label={
-              gmapsEnabled
+              useGoogleMaps
                 ? mapsReady
                   ? 'Google Maps Live'
                   : 'Loading Google Maps...'
-                : 'Live Interactive Map (Free)'
+                : gmapsFailed
+                  ? 'OpenStreetMap Active'
+                  : 'Live Interactive Map (Free)'
             }
-            tone={gmapsEnabled ? (mapsReady ? 'green' : 'amber') : 'green'}
+            tone={useGoogleMaps ? (mapsReady ? 'green' : 'amber') : gmapsFailed ? 'amber' : 'green'}
           />
         </div>
       </div>
 
       {mapsError && (
-        <div className="rounded-xl bg-red-50 border border-red-200 px-3 py-2 text-[11px] text-[#D92332] flex items-center gap-1.5">
+        <div className="rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 text-[11px] text-amber-900 flex items-center gap-1.5">
           <AlertCircle className="w-3.5 h-3.5 shrink-0" />
           <span>{mapsError}</span>
         </div>
@@ -617,7 +653,7 @@ export function GoogleHospitalPicker({
 
         {/* Interactive Google Map OR Free Zero-Key Multi-Marker Leaflet Map */}
         <div className="rounded-xl overflow-hidden border border-gray-200 bg-white min-h-[260px] relative z-0">
-          {gmapsEnabled ? (
+          {useGoogleMaps ? (
             <div ref={mapContainerRef} className="w-full h-full min-h-[260px]" />
           ) : (
             <div
@@ -625,7 +661,7 @@ export function GoogleHospitalPicker({
               className="w-full h-full min-h-[260px] bg-slate-100"
             />
           )}
-          {!gmapsEnabled && !leafletReady && osmPreview && (
+          {!useGoogleMaps && !leafletReady && osmPreview && (
             <iframe
               title="Selected hospital map pin"
               src={osmPreview}
