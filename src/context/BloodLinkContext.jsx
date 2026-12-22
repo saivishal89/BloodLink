@@ -32,6 +32,7 @@ import {
   getDoc,
   getDocFromServer,
   getDocs,
+  getDocsFromServer,
   isFirebaseConfigured,
   mapFirebaseAuthError,
   onSnapshot,
@@ -213,7 +214,9 @@ export function BloodLinkProvider({ children }) {
   const fcmTokenRef = useRef('');
   const gpsWatchRef = useRef(null);
   const lastGpsWriteRef = useRef({ ts: 0, lat: null, lng: null });
+  const refreshingRef = useRef(false);
   const [fcmStatus, setFcmStatus] = useState('unregistered');
+  const [isRefreshing, setIsRefreshing] = useState(false);
 
   useEffect(() => {
     return () => {
@@ -2362,6 +2365,209 @@ export function BloodLinkProvider({ children }) {
     showToast('Account Deletion Scheduled', 'DPDP erasure request logged.', 'info');
   };
 
+  const refreshAllData = async ({ silent = false } = {}) => {
+    if (refreshingRef.current) return;
+    refreshingRef.current = true;
+    setIsRefreshing(true);
+
+    try {
+      if (!liveMode || !db || !firebaseUser?.uid) {
+        if (IS_DEV_SERVER) {
+          const store = await fetchRelayStore();
+          if (store) {
+            if (Array.isArray(store.donors)) {
+              setDonors((prev) => sortByIsoDesc(mergeById(prev, store.donors), 'updatedAt'));
+            }
+            if (Array.isArray(store.requests)) {
+              setRequests((prev) => sortByIsoDesc(mergeById(prev, store.requests), 'createdAt'));
+            }
+          }
+        }
+        if (!silent) showToast('Refreshed', 'Latest data loaded.', 'success');
+        return;
+      }
+
+      const uid = firebaseUser.uid;
+      const fetchColServer = (colRef) =>
+        withTimeout(getDocsFromServer(colRef), 8000, 'Server sync');
+
+      const [
+        userRes,
+        donorsRes,
+        reqRes,
+        unitsRes,
+        notifRes,
+        donDonorRes,
+        donReqRes,
+        histRes,
+        locSelfRes,
+        locReqRes,
+        verDonorRes,
+        verReqRes,
+        certRes,
+      ] = await Promise.allSettled([
+        withTimeout(getDocFromServer(doc(db, 'users', uid)), 8000, 'User sync'),
+        fetchColServer(collection(db, 'donors')),
+        fetchColServer(collection(db, 'blood_requests')),
+        fetchColServer(collection(db, 'request_units')),
+        fetchColServer(query(collection(db, 'notifications'), where('recipientUserId', '==', uid))),
+        fetchColServer(query(collection(db, 'donations'), where('donorId', '==', uid))),
+        fetchColServer(query(collection(db, 'donations'), where('requesterId', '==', uid))),
+        fetchColServer(collection(db, 'status_history')),
+        fetchColServer(query(collection(db, 'location_sessions'), where('donorId', '==', uid))),
+        fetchColServer(query(collection(db, 'location_sessions'), where('requesterId', '==', uid))),
+        fetchColServer(query(collection(db, 'verifications'), where('donorId', '==', uid))),
+        fetchColServer(query(collection(db, 'verifications'), where('requesterId', '==', uid))),
+        fetchColServer(query(collection(db, 'certificates'), where('donorId', '==', uid))),
+      ]);
+
+      const coreSuccess =
+        reqRes.status === 'fulfilled' || donorsRes.status === 'fulfilled';
+
+      if (!coreSuccess) {
+        const firstErr =
+          reqRes.status === 'rejected'
+            ? reqRes.reason
+            : donorsRes.status === 'rejected'
+              ? donorsRes.reason
+              : null;
+        const code = firstErr?.code || 'network';
+        const msg =
+          code === 'permission-denied'
+            ? 'Firestore permission-denied. Publish firestore.rules in Firebase Console.'
+            : firstErr instanceof Error
+              ? firstErr.message
+              : 'Unable to reach Cloud Firestore. Check your internet connection.';
+        setFirestoreError(`Refresh failed (${code}): ${msg}`);
+        if (!silent) showToast('Refresh Failed', msg, 'error');
+        return;
+      }
+
+      setFirestoreError('');
+
+      let activeUser = currentUser;
+      if (userRes.status === 'fulfilled' && userRes.value.exists()) {
+        activeUser = { ...currentUser, ...userRes.value.data(), id: uid };
+        setCurrentUser(activeUser);
+      }
+
+      if (donorsRes.status === 'fulfilled') {
+        const list = donorsRes.value.docs.map((d) => ({ ...d.data(), id: d.id }));
+        const hasSelf = list.some((d) => d.id === uid || d.userId === uid);
+        if (!hasSelf) {
+          const selfDonor = {
+            id: uid,
+            userId: uid,
+            fullName: activeUser.fullName || firebaseUser.displayName || 'BloodLink User',
+            bloodGroup: activeUser.bloodGroup || 'O+',
+            city: activeUser.city || 'Set Location',
+            serviceArea: activeUser.preferredServiceArea || 'Nearby',
+            available: true,
+            accountVerified: true,
+            notificationsEnabled: activeUser.notificationsEnabled !== false,
+            lat: activeUser.lat ?? null,
+            lng: activeUser.lng ?? null,
+            updatedAt: new Date().toISOString(),
+          };
+          await setDoc(doc(db, 'donors', uid), selfDonor, { merge: true }).catch(() => null);
+          list.unshift(selfDonor);
+        }
+        setDonors(sortByIsoDesc(list, 'updatedAt'));
+      }
+
+      if (reqRes.status === 'fulfilled') {
+        const list = reqRes.value.docs.map((d) => ({ ...d.data(), id: d.id }));
+        setRequests(sortByIsoDesc(list, 'createdAt'));
+      }
+
+      if (unitsRes.status === 'fulfilled') {
+        const list = unitsRes.value.docs.map((d) => ({ ...d.data(), id: d.id }));
+        setRequestUnits(list);
+      }
+
+      if (notifRes.status === 'fulfilled') {
+        const list = sortByIsoDesc(
+          notifRes.value.docs.map((d) => ({ ...d.data(), id: d.id })),
+          'createdAt'
+        );
+        list.forEach((n) => seenNotifIdsRef.current.add(n.id));
+        notifBootstrappedRef.current = true;
+        setNotifications(list);
+      }
+
+      if (donDonorRes.status === 'fulfilled' || donReqRes.status === 'fulfilled') {
+        const a =
+          donDonorRes.status === 'fulfilled'
+            ? donDonorRes.value.docs.map((d) => ({ ...d.data(), id: d.id }))
+            : [];
+        const b =
+          donReqRes.status === 'fulfilled'
+            ? donReqRes.value.docs.map((d) => ({ ...d.data(), id: d.id }))
+            : [];
+        setDonations(sortByIsoDesc(mergeById(a, b), 'acceptedAt'));
+      }
+
+      if (histRes.status === 'fulfilled') {
+        const list = histRes.value.docs.map((d) => ({ ...d.data(), id: d.id }));
+        setStatusHistory(sortByIsoDesc(list, 'timestamp'));
+      }
+
+      if (locSelfRes.status === 'fulfilled' || locReqRes.status === 'fulfilled') {
+        const a =
+          locSelfRes.status === 'fulfilled'
+            ? locSelfRes.value.docs.map((d) => ({ ...d.data(), id: d.id }))
+            : [];
+        const b =
+          locReqRes.status === 'fulfilled'
+            ? locReqRes.value.docs.map((d) => ({ ...d.data(), id: d.id }))
+            : [];
+        setLocationSessions(mergeById(a, b));
+      }
+
+      if (verDonorRes.status === 'fulfilled' || verReqRes.status === 'fulfilled') {
+        const a =
+          verDonorRes.status === 'fulfilled'
+            ? verDonorRes.value.docs.map((d) => ({ ...d.data(), id: d.id }))
+            : [];
+        const b =
+          verReqRes.status === 'fulfilled'
+            ? verReqRes.value.docs.map((d) => ({ ...d.data(), id: d.id }))
+            : [];
+        setVerifications(sortByIsoDesc(mergeById(a, b), 'updatedAt'));
+      }
+
+      if (certRes.status === 'fulfilled') {
+        const list = certRes.value.docs.map((d) => ({ ...d.data(), id: d.id }));
+        setCertificates(sortByIsoDesc(list, 'issuedAt'));
+      }
+
+      if (!silent) {
+        const reqCount = reqRes.status === 'fulfilled' ? reqRes.value.docs.length : 0;
+        const notifCount =
+          notifRes.status === 'fulfilled'
+            ? notifRes.value.docs.filter((d) => !d.data()?.isRead).length
+            : 0;
+        showToast(
+          'Synced Live Data',
+          `${reqCount} request(s) · ${notifCount} unread alert(s).`,
+          'success'
+        );
+      }
+    } catch (err) {
+      logger.error('manual_refresh_error', err);
+      if (!silent) {
+        showToast(
+          'Refresh Failed',
+          err instanceof Error ? err.message : 'Check your internet connection.',
+          'error'
+        );
+      }
+    } finally {
+      refreshingRef.current = false;
+      setIsRefreshing(false);
+    }
+  };
+
   const value = useMemo(
     () => ({
       screen,
@@ -2398,6 +2604,8 @@ export function BloodLinkProvider({ children }) {
       isFirebaseConfigured,
       notificationPermission,
       fcmStatus,
+      isRefreshing,
+      refreshAllData,
       enablePhoneAlerts,
       signUpWithFirebase,
       signInWithFirebase,
@@ -2452,6 +2660,7 @@ export function BloodLinkProvider({ children }) {
       firestoreError,
       notificationPermission,
       fcmStatus,
+      isRefreshing,
     ]
   );
 

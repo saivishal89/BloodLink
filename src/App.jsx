@@ -11,6 +11,7 @@ import {
   MapPin,
   PlusCircle,
   Radio,
+  RefreshCw,
   Settings,
   ShieldCheck,
   User,
@@ -19,6 +20,7 @@ import {
 import { BloodLinkProvider, useBloodLink } from './context/BloodLinkContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LegalModal } from './components/LegalModal';
+import { PullToRefresh } from './components/PullToRefresh';
 import { ToastNotification } from './components/ui/BloodLinkUi';
 import { HomeView } from './components/screens/HomeView';
 import {
@@ -83,6 +85,8 @@ function BloodLinkShell() {
     firebaseUser,
     authLoading,
     isFirebaseConfigured,
+    isRefreshing,
+    refreshAllData,
     signOutUser,
   } = useBloodLink();
 
@@ -287,6 +291,19 @@ function BloodLinkShell() {
 
               <button
                 type="button"
+                onClick={() => refreshAllData()}
+                disabled={isRefreshing}
+                className="p-2 rounded-xl border border-gray-200 bg-white hover:bg-[#F6F7F9] disabled:opacity-60"
+                aria-label="Refresh live data"
+                title="Refresh requests, donors & notifications"
+              >
+                <RefreshCw
+                  className={`w-4 h-4 text-[#172033] ${isRefreshing ? 'animate-spin text-[#D92332]' : ''}`}
+                />
+              </button>
+
+              <button
+                type="button"
                 onClick={() => navigate('notifications')}
                 className="relative p-2 rounded-xl border border-gray-200 bg-white hover:bg-[#F6F7F9]"
                 aria-label="Notifications"
@@ -484,53 +501,59 @@ function BloodLinkShell() {
         </div>
       </header>
 
-      {/* Clean White Canvas Main Area with Smooth Transition */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 pb-28 md:pb-12 space-y-5">
-        {!isAuthView && latestUnreadAlert && (
-          <div
-            role="status"
-            className="rounded-2xl bg-[#172033] text-white px-4 py-3.5 flex flex-wrap items-center justify-between gap-3 shadow-lg animate-screen-in"
-          >
-            <div className="flex items-start gap-3 flex-1 min-w-[200px]">
-              <span className="w-9 h-9 rounded-xl bg-[#D92332] flex items-center justify-center shrink-0">
-                <BellRing className="w-4 h-4 text-white" />
-              </span>
-              <div className="text-sm">
-                <p className="font-extrabold leading-snug">{latestUnreadAlert.title}</p>
-                <p className="text-xs sm:text-sm text-slate-300 mt-0.5 leading-snug">
-                  {latestUnreadAlert.message}
-                </p>
+      {/* Clean White Canvas Main Area with Pull-To-Refresh & Smooth Transition */}
+      <PullToRefresh
+        onRefresh={refreshAllData}
+        refreshing={isRefreshing}
+        disabled={isAuthView}
+      >
+        <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 pb-28 md:pb-12 space-y-5">
+          {!isAuthView && latestUnreadAlert && (
+            <div
+              role="status"
+              className="rounded-2xl bg-[#172033] text-white px-4 py-3.5 flex flex-wrap items-center justify-between gap-3 shadow-lg animate-screen-in"
+            >
+              <div className="flex items-start gap-3 flex-1 min-w-[200px]">
+                <span className="w-9 h-9 rounded-xl bg-[#D92332] flex items-center justify-center shrink-0">
+                  <BellRing className="w-4 h-4 text-white" />
+                </span>
+                <div className="text-sm">
+                  <p className="font-extrabold leading-snug">{latestUnreadAlert.title}</p>
+                  <p className="text-xs sm:text-sm text-slate-300 mt-0.5 leading-snug">
+                    {latestUnreadAlert.message}
+                  </p>
+                </div>
               </div>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              {latestUnreadAlert.requestId && (
+              <div className="flex items-center gap-2 shrink-0">
+                {latestUnreadAlert.requestId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      markNotificationRead(latestUnreadAlert.id);
+                      navigate('request-details', { requestId: latestUnreadAlert.requestId });
+                    }}
+                    className="px-4 py-2 rounded-xl bg-[#D92332] hover:bg-[#B91C28] text-white text-xs sm:text-sm font-bold"
+                  >
+                    View Request
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => {
-                    markNotificationRead(latestUnreadAlert.id);
-                    navigate('request-details', { requestId: latestUnreadAlert.requestId });
-                  }}
-                  className="px-4 py-2 rounded-xl bg-[#D92332] hover:bg-[#B91C28] text-white text-xs sm:text-sm font-bold"
+                  onClick={() => markNotificationRead(latestUnreadAlert.id)}
+                  className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-slate-200"
+                  aria-label="Dismiss notification alert"
                 >
-                  View Request
+                  <X className="w-4 h-4" />
                 </button>
-              )}
-              <button
-                type="button"
-                onClick={() => markNotificationRead(latestUnreadAlert.id)}
-                className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-slate-200"
-                aria-label="Dismiss notification alert"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              </div>
             </div>
-          </div>
-        )}
+          )}
 
-        <div key={screen} className="animate-screen-in">
-          {renderScreen()}
-        </div>
-      </main>
+          <div key={screen} className="animate-screen-in">
+            {renderScreen()}
+          </div>
+        </main>
+      </PullToRefresh>
 
       <footer className="hidden md:block border-t border-gray-200 bg-[#F6F7F9]">
         <div className="max-w-7xl mx-auto px-6 py-4 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500">
