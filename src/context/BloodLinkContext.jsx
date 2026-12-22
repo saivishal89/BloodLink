@@ -13,6 +13,7 @@ import {
   SEED_USERS,
   SEED_VERIFICATIONS,
 } from '../data/masterSeed';
+import { installAlertSoundUnlock, playBloodLinkAlertSound } from '../utils/alertSound';
 import { getCompatibleDonorGroups, isDonorCompatible } from '../utils/compatibility';
 import {
   DEFAULT_EMERGENCY_RADIUS_KM,
@@ -219,6 +220,7 @@ export function BloodLinkProvider({ children }) {
   const [isRefreshing, setIsRefreshing] = useState(false);
 
   useEffect(() => {
+    installAlertSoundUnlock();
     return () => {
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
       if (gpsWatchRef.current !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
@@ -377,6 +379,7 @@ export function BloodLinkProvider({ children }) {
                 if (!n.isRead) {
                   showToast(n.title, n.message, 'info');
                   triggerDeviceAlert(n.title, n.message);
+                  playBloodLinkAlertSound({ urgent: true });
                   try {
                     navigator.vibrate?.([180, 90, 180]);
                   } catch {
@@ -537,6 +540,7 @@ export function BloodLinkProvider({ children }) {
                   if (!n.isRead) {
                     showToast(n.title, n.message, 'info');
                     triggerDeviceAlert(n.title, n.message);
+                    playBloodLinkAlertSound({ urgent: true });
                     try {
                       navigator.vibrate?.([180, 90, 180]);
                     } catch {

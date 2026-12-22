@@ -122,6 +122,13 @@ async function sendFcmToUser(uid, { title, body, data }) {
     data: Object.fromEntries(
       Object.entries(data || {}).map(([k, v]) => [k, String(v ?? '')])
     ),
+    android: {
+      priority: 'high',
+      notification: {
+        channelId: 'bloodlink_emergency',
+        sound: 'bloodlink_alert',
+      },
+    },
     webpush: {
       notification: {
         icon: '/icon.svg',

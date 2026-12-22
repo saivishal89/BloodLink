@@ -8,8 +8,14 @@ import {
   Lock,
   ShieldCheck,
   Trash2,
+  Volume2,
 } from 'lucide-react';
 import { useBloodLink } from '../../context/BloodLinkContext';
+import {
+  isAlertSoundEnabled,
+  playBloodLinkAlertSound,
+  setAlertSoundEnabled,
+} from '../../utils/alertSound';
 import { BLOOD_GROUPS } from '../../utils/compatibility';
 import { compressAvatarToDataUrl } from '../../utils/imageCompress';
 import { StatusBadge } from '../ui/BloodLinkUi';
@@ -330,6 +336,7 @@ export function SettingsView() {
     showToast,
   } = useBloodLink();
   const pushEnabled = currentUser.notificationsEnabled !== false;
+  const [soundEnabled, setSoundEnabled] = useState(() => isAlertSoundEnabled());
 
   return (
     <div className="max-w-2xl mx-auto space-y-5">
@@ -372,6 +379,38 @@ export function SettingsView() {
             className="w-4 h-4 accent-[#D92332]"
           />
         </label>
+        <div className="pt-2 border-t border-gray-100 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <label className="flex items-center gap-2 cursor-pointer">
+            <Volume2 className="w-4 h-4 text-[#D92332]" />
+            <span>Custom BloodLink emergency alert sound</span>
+            <input
+              type="checkbox"
+              checked={soundEnabled}
+              onChange={(e) => {
+                setSoundEnabled(e.target.checked);
+                setAlertSoundEnabled(e.target.checked);
+                if (e.target.checked) playBloodLinkAlertSound({ urgent: true, force: true });
+              }}
+              className="w-4 h-4 accent-[#D92332]"
+            />
+          </label>
+          <button
+            type="button"
+            onClick={() => {
+              const played = playBloodLinkAlertSound({ urgent: true, force: true });
+              showToast(
+                played ? 'Playing Alert Sound' : 'Audio Blocked',
+                played
+                  ? 'This custom chime plays whenever a live blood request alert arrives.'
+                  : 'Tap once on the screen or raise media volume to hear the alert chime.',
+                played ? 'info' : 'error'
+              );
+            }}
+            className="px-3 py-1.5 rounded-lg border border-gray-200 bg-[#F6F7F9] hover:bg-gray-200 font-bold text-[#172033]"
+          >
+            Test Sound
+          </button>
+        </div>
         {notificationPermission !== 'granted' && notificationPermission !== 'unsupported' && (
           <button
             type="button"
