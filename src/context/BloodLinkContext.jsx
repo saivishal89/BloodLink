@@ -13,7 +13,7 @@ import {
   SEED_USERS,
   SEED_VERIFICATIONS,
 } from '../data/masterSeed';
-import { isDonorCompatible } from '../utils/compatibility';
+import { getCompatibleDonorGroups, isDonorCompatible } from '../utils/compatibility';
 import {
   DEFAULT_EMERGENCY_RADIUS_KM,
   encodeGeohash,
@@ -445,14 +445,16 @@ export function BloodLinkProvider({ children }) {
           }
         } catch (err) {
           logger.error('firestore_profile_sync_error', err);
-          const code = err?.code || '';
+          const code = err?.code || 'unknown';
           if (code === 'permission-denied') {
             setFirestoreError(
-              'Firestore permission denied. Paste firestore.rules in Firebase Console -> Firestore Database -> Rules.'
+              'Firestore permission-denied. Publish firestore.rules in Firebase Console -> Firestore Database -> Rules.'
             );
-          } else if (code === 'failed-precondition' || code === 'unavailable') {
+          } else {
             setFirestoreError(
-              'Cloud Firestore is not reachable yet (using local server live sync in the meantime). Create Firestore Database in Firebase Console.'
+              `Cloud Firestore sync issue (${code}): ${
+                err instanceof Error ? err.message : 'Unable to reach database'
+              }`
             );
           }
         }
@@ -460,15 +462,12 @@ export function BloodLinkProvider({ children }) {
 
       const handleSnapError = (label) => (err) => {
         logger.error(`firestore_listener_${label}`, err);
-        if (
-          err?.code === 'permission-denied' ||
-          err?.code === 'failed-precondition' ||
-          err?.code === 'unavailable'
-        ) {
-          setFirestoreError(
-            'Cloud Firestore not ready (using local live sync). Create Firestore Database in Firebase Console and publish firestore.rules.'
-          );
-        }
+        const code = err?.code || 'unknown';
+        setFirestoreError(
+          `Firestore listener error on ${label} (${code}): ${
+            err instanceof Error ? err.message : 'Check Firestore Database & Rules'
+          }`
+        );
       };
 
       // 1. Live Blood Requests (visible to ALL signed-in users across phones)
@@ -476,6 +475,9 @@ export function BloodLinkProvider({ children }) {
         onSnapshot(
           collection(db, 'blood_requests'),
           (snap) => {
+            if (!snap.metadata?.fromCache) {
+              setFirestoreError('');
+            }
             const list = snap.docs.map((d) => ({ ...d.data(), id: d.id }));
             if (list.length > 0) {
               setRequests((prev) => sortByIsoDesc(mergeById(prev, list), 'createdAt'));
@@ -1125,33 +1127,51 @@ export function BloodLinkProvider({ children }) {
               : [];
             const relayDonors = Array.isArray(relayStore?.donors) ? relayStore.donors : [];
             const merged = mergeById(mergeById(donors, fsDonors), relayDonors);
+            const compatibleList = getCompatibleDonorGroups(newReq.bloodGroup).join(', ');
             const uniqueRecipients = new Map();
             for (const d of merged) {
               const rid = d?.userId || d?.id;
               if (!rid || rid === currentUser.id || uniqueRecipients.has(rid)) continue;
-              if (d.available === false || d.notificationsEnabled === false) continue;
-              if (!isDonorCompatible(d.bloodGroup || '', newReq.bloodGroup)) continue;
-              if (!isValidCoordinates(d.lat, d.lng)) continue;
-              const distKm = haversineDistanceKm(hospitalLat, hospitalLng, d.lat, d.lng);
-              if (distKm !== null && distKm <= radiusKm) {
-                uniqueRecipients.set(rid, { ...d, distanceKm: distKm });
-              }
+              if (d.notificationsEnabled === false) continue;
+
+              const hasDonorCoords = isValidCoordinates(d.lat, d.lng);
+              const distKm = hasDonorCoords
+                ? haversineDistanceKm(hospitalLat, hospitalLng, d.lat, d.lng)
+                : null;
+              const inRadius = distKm === null || distKm <= radiusKm;
+              const isCompatible =
+                d.available !== false &&
+                isDonorCompatible(d.bloodGroup || '', newReq.bloodGroup) &&
+                inRadius;
+
+              uniqueRecipients.set(rid, {
+                ...d,
+                distanceKm: distKm,
+                isCompatible,
+              });
             }
             const recipientList = Array.from(uniqueRecipients.values());
 
             const generatedNotifs = recipientList.map((recipient) => {
               const recipientId = recipient.userId || recipient.id;
               const notifId = `not_${reqId}_${recipientId}`;
+              const distLabel =
+                typeof recipient.distanceKm === 'number'
+                  ? ` (~${Math.round(recipient.distanceKm)} km away)`
+                  : '';
+              const isCompat = Boolean(recipient.isCompatible);
               return {
                 id: notifId,
-                eventType: 'compatible_blood_emergency',
+                eventType: isCompat ? 'compatible_blood_emergency' : 'community_blood_alert',
                 senderId: currentUser.id,
                 recipientUserId: recipientId,
                 category: 'Emergency blood requests',
-                title: `BLOOD NEEDED - ${newReq.urgency.toUpperCase()} (${newReq.bloodGroup})`,
-                message: `${newReq.unitsRequired} unit(s) at ${newReq.hospitalName} (~${Math.round(
-                  recipient.distanceKm
-                )} km away). Compatible donors needed!`,
+                title: isCompat
+                  ? `BLOOD NEEDED - ${newReq.urgency.toUpperCase()} (${newReq.bloodGroup})`
+                  : `EMERGENCY SHARE ALERT (${newReq.bloodGroup})`,
+                message: isCompat
+                  ? `${newReq.unitsRequired} unit(s) at ${newReq.hospitalName}${distLabel}. Your blood group matches — tap to respond!`
+                  : `${newReq.unitsRequired} unit(s) needed at ${newReq.hospitalName}${distLabel}. Please share with eligible ${compatibleList || newReq.bloodGroup} donors!`,
                 requestId: reqId,
                 targetScreen: 'request-details',
                 distanceKm: recipient.distanceKm,
@@ -1162,11 +1182,15 @@ export function BloodLinkProvider({ children }) {
             });
 
             if (generatedNotifs.length > 0) {
-              const notifBatch = writeBatch(db);
-              for (const n of generatedNotifs) {
-                notifBatch.set(doc(db, 'notifications', n.id), n);
+              // Chunk into batches of 400 (Firestore hard limit is 500 writes/batch)
+              for (let i = 0; i < generatedNotifs.length; i += 400) {
+                const chunk = generatedNotifs.slice(i, i + 400);
+                const notifBatch = writeBatch(db);
+                for (const n of chunk) {
+                  notifBatch.set(doc(db, 'notifications', n.id), n);
+                }
+                await withTimeout(notifBatch.commit(), 12000, 'Queue notifications');
               }
-              await withTimeout(notifBatch.commit(), 12000, 'Queue notifications');
             }
 
             const finalBroadcastStatus =

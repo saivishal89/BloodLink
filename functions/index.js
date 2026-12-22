@@ -188,46 +188,44 @@ exports.onBloodRequestCreated = onDocumentCreated(
       return;
     }
 
-    const prefixes = getCoveringPrefixes(hospitalLat, hospitalLng, radiusKm);
-    const candidateMap = new Map();
-
-    // Firestore 'in' queries allow up to 30 values per query
-    for (let i = 0; i < prefixes.length; i += 30) {
-      const chunk = prefixes.slice(i, i + 30);
-      const snap = await db
-        .collection('donors')
-        .where('available', '==', true)
-        .where('geohash3', 'in', chunk)
-        .get();
-      for (const docSnap of snap.docs) {
-        candidateMap.set(docSnap.id, { ...docSnap.data(), id: docSnap.id });
-      }
-    }
-
+    const donorsSnap = await db.collection('donors').get();
     const nowIso = new Date().toISOString();
-    let eligibleCount = 0;
+    let notifiedCount = 0;
     let pushDeliveredCount = 0;
 
-    for (const donor of candidateMap.values()) {
+    for (const docSnap of donorsSnap.docs) {
+      const donor = { ...docSnap.data(), id: docSnap.id };
       const donorUid = donor.userId || donor.id;
       if (!donorUid || donorUid === creatorUid) continue;
       if (donor.notificationsEnabled === false) continue;
-      if (!compatibleGroups.includes(donor.bloodGroup)) continue;
-      if (!isValidCoords(donor.lat, donor.lng)) continue;
 
-      const distanceKm = haversineKm(hospitalLat, hospitalLng, donor.lat, donor.lng);
-      if (distanceKm > radiusKm) continue;
+      const hasCoords = isValidCoords(donor.lat, donor.lng);
+      const distanceKm = hasCoords
+        ? haversineKm(hospitalLat, hospitalLng, donor.lat, donor.lng)
+        : null;
+      const inRadius = distanceKm === null || distanceKm <= radiusKm;
+      const isCompatible =
+        donor.available !== false &&
+        compatibleGroups.includes(donor.bloodGroup) &&
+        inRadius;
 
-      eligibleCount += 1;
+      notifiedCount += 1;
       const notifId = `not_${requestId}_${donorUid}`;
-      const title = `BLOOD NEEDED - ${String(reqData.urgency || 'urgent').toUpperCase()} (${reqData.bloodGroup})`;
-      const body = `${reqData.unitsRequired || 1} unit(s) at ${reqData.hospitalName} (~${Math.round(distanceKm)} km away). Tap to respond.`;
+      const distLabel =
+        distanceKm !== null ? ` (~${Math.round(distanceKm)} km away)` : '';
+      const eventType = isCompatible ? 'compatible_blood_emergency' : 'community_blood_alert';
+      const title = isCompatible
+        ? `BLOOD NEEDED - ${String(reqData.urgency || 'urgent').toUpperCase()} (${reqData.bloodGroup})`
+        : `EMERGENCY SHARE ALERT (${reqData.bloodGroup})`;
+      const body = isCompatible
+        ? `${reqData.unitsRequired || 1} unit(s) at ${reqData.hospitalName}${distLabel}. Your blood group matches — tap to respond!`
+        : `${reqData.unitsRequired || 1} unit(s) needed at ${reqData.hospitalName}${distLabel}. Please share with eligible ${compatibleGroups.join(', ')} donors!`;
 
       const fcmResult = await sendFcmToUser(donorUid, {
         title,
         body,
         data: {
-          eventType: 'compatible_blood_emergency',
+          eventType,
           requestId,
           targetScreen: 'request-details',
         },
@@ -243,7 +241,7 @@ exports.onBloodRequestCreated = onDocumentCreated(
         .set(
           {
             id: notifId,
-            eventType: 'compatible_blood_emergency',
+            eventType,
             senderId: creatorUid,
             recipientUserId: donorUid,
             category: 'Emergency blood requests',
@@ -251,7 +249,7 @@ exports.onBloodRequestCreated = onDocumentCreated(
             message: body,
             requestId,
             targetScreen: 'request-details',
-            distanceKm: Math.round(distanceKm * 10) / 10,
+            distanceKm: distanceKm !== null ? Math.round(distanceKm * 10) / 10 : null,
             isRead: false,
             deliveryStatus: fcmResult.status,
             fcmSuccessCount: fcmResult.successCount,
@@ -265,7 +263,7 @@ exports.onBloodRequestCreated = onDocumentCreated(
 
     await db.collection('blood_requests').doc(requestId).set(
       {
-        notifiedDonorCount: eligibleCount,
+        notifiedDonorCount: notifiedCount,
         pushDeliveredCount,
         broadcastProcessedAt: nowIso,
       },
@@ -284,7 +282,11 @@ exports.onNotificationCreated = onDocumentCreated(
     const data = event.data?.data();
     if (!data || !data.recipientUserId) return;
     // Emergency broadcasts already send FCM inside onBloodRequestCreated to avoid duplicate pushes
-    if (data.eventType === 'compatible_blood_emergency' || data.deliveryStatus === 'sent') {
+    if (
+      data.eventType === 'compatible_blood_emergency' ||
+      data.eventType === 'community_blood_alert' ||
+      data.deliveryStatus === 'sent'
+    ) {
       return;
     }
 
