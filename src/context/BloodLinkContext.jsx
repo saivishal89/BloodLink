@@ -30,6 +30,7 @@ import {
   db,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   isFirebaseConfigured,
   mapFirebaseAuthError,
@@ -1079,7 +1080,7 @@ export function BloodLinkProvider({ children }) {
           logger.error('firestore_publish_request_error', err);
           try {
             const existingSnap = await withTimeout(
-              getDoc(doc(db, 'blood_requests', reqId)),
+              getDocFromServer(doc(db, 'blood_requests', reqId)),
               5000,
               'Verify request write'
             );
