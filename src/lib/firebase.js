@@ -306,17 +306,34 @@ export async function uploadCertificatePdfToStorage(donorId, certId, pdfBlob) {
 export function triggerDeviceAlert(title, body) {
   if (typeof window === 'undefined' || !('Notification' in window)) return;
   if (Notification.permission !== 'granted') return;
+  const options = {
+    body,
+    icon: '/icon.svg',
+    badge: '/icon.svg',
+    vibrate: [220, 90, 220, 90, 320],
+    tag: `bloodlink-${Date.now()}`,
+    renotify: true,
+    requireInteraction: true,
+  };
   try {
-    if (navigator.serviceWorker?.controller) {
-      navigator.serviceWorker.ready.then((reg) => {
-        reg.showNotification(title, {
-          body,
-          icon: '/icon.svg',
-          badge: '/icon.svg',
-          vibrate: [220, 90, 220, 90, 320],
-          requireInteraction: true,
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker
+        .getRegistration()
+        .then((reg) => {
+          if (reg && typeof reg.showNotification === 'function') {
+            return reg.showNotification(title, options);
+          }
+          return navigator.serviceWorker.ready.then((readyReg) =>
+            readyReg.showNotification(title, options)
+          );
+        })
+        .catch(() => {
+          try {
+            new Notification(title, { body, icon: '/icon.svg' });
+          } catch {
+            // Android Chrome blocks new Notification(); ignore gracefully
+          }
         });
-      });
     } else {
       new Notification(title, { body, icon: '/icon.svg' });
     }
