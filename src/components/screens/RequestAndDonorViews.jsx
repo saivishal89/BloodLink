@@ -20,7 +20,9 @@ import {
 import {
   buildGoogleMapsDirectionsUrl,
   haversineDistanceKm,
+  isBareHospitalQuery,
   isValidCoordinates,
+  isWithinIndia,
 } from '../../utils/geo';
 import { GoogleHospitalPicker } from '../maps/GoogleHospitalPicker';
 import { DemoBanner, StatusBadge, UnitDots, UrgencyTag } from '../ui/BloodLinkUi';
@@ -51,10 +53,26 @@ export function ManualRequestView() {
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          if (!isValidCoordinates(draftRequest.lat, draftRequest.lng)) {
+          if (isBareHospitalQuery(draftRequest.hospitalName)) {
             showToast(
-              'Pin Hospital Location',
-              'Search and select a hospital on the map (or tap Use Current GPS only if you are at the hospital) before previewing.',
+              'Specific Hospital Required',
+              'Enter the exact Indian hospital name (not just "hospital").',
+              'error'
+            );
+            return;
+          }
+          if (!isWithinIndia(draftRequest.lat, draftRequest.lng)) {
+            showToast(
+              'Pin Indian Hospital Location',
+              'Select a hospital branch on the India map (or tap directly on the hospital building) before previewing.',
+              'error'
+            );
+            return;
+          }
+          if (!draftRequest.hospitalAddress.trim() || !draftRequest.city.trim()) {
+            showToast(
+              'Full Address Required',
+              'Please provide the complete hospital address and city — default locations are not accepted.',
               'error'
             );
             return;

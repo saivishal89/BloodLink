@@ -16,7 +16,10 @@ import { useBloodLink } from '../../context/BloodLinkContext';
 import { BLOOD_GROUPS, isValidBloodGroup } from '../../utils/compatibility';
 import {
   DEFAULT_EMERGENCY_RADIUS_KM,
+  isBareHospitalQuery,
   isValidCoordinates,
+  isWithinIndia,
+  searchPlacesNominatim,
 } from '../../utils/geo';
 import { compressImageToDataUrl } from '../../utils/imageCompress';
 import { parseBloodRequestText } from '../../utils/textRequestParser';
@@ -524,8 +527,12 @@ export function AiReviewView() {
     const queryStr = [form.hospitalName, form.hospitalAddress, form.city]
       .filter(Boolean)
       .join(', ');
-    if (queryStr.length < 3) {
-      showToast('Enter Hospital Name', 'Type hospital name or city first.', 'error');
+    if (isBareHospitalQuery(queryStr)) {
+      showToast(
+        'Enter Specific Hospital',
+        'Type the exact hospital name and city/area (not just "hospital").',
+        'error'
+      );
       return;
     }
     setLocating(true);
@@ -542,9 +549,9 @@ export function AiReviewView() {
           lng: top.lng,
           city: prev.city || top.city,
         }));
-        showToast('Hospital Located on Map', top.address || top.displayName, 'success');
+        showToast('Indian Hospital Located', top.address || top.displayName, 'success');
       } else {
-        showToast('Location Not Found', 'Try adding city name with hospital.', 'info');
+        showToast('Location Not Found', 'Try adding city/area name or tap directly on the India map.', 'info');
       }
     } catch (err) {
       showToast(
@@ -563,19 +570,32 @@ export function AiReviewView() {
       showToast('Blood Group Required', 'Please select a valid blood group.', 'error');
       return;
     }
-    if (!form.patientName.trim() || !form.hospitalName.trim() || !form.hospitalAddress.trim()) {
+    if (
+      !form.patientName.trim() ||
+      !form.hospitalName.trim() ||
+      !form.hospitalAddress.trim() ||
+      !form.city.trim()
+    ) {
       showToast(
         'Missing Required Fields',
-        'Please complete patient name, hospital name, and hospital address.',
+        'Please complete patient name, hospital name, full address, and city.',
+        'error'
+      );
+      return;
+    }
+    if (isBareHospitalQuery(form.hospitalName)) {
+      showToast(
+        'Specific Hospital Required',
+        'Enter the exact Indian hospital name (not just "hospital").',
         'error'
       );
       return;
     }
 
-    if (!isValidCoordinates(form.lat, form.lng)) {
+    if (!isWithinIndia(form.lat, form.lng)) {
       showToast(
-        'Pin Hospital Location',
-        'Tap "Pin" beside City to verify the exact hospital coordinates on the map before continuing.',
+        'Pin Indian Hospital Location',
+        'Select a verified hospital branch on the India map (or tap directly on the hospital building) before continuing.',
         'error'
       );
       return;

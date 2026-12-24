@@ -21,7 +21,9 @@ import {
   estimateEtaMinutes,
   getBrowserLocation,
   haversineDistanceKm,
+  isBareHospitalQuery,
   isValidCoordinates,
+  isWithinIndia,
 } from '../utils/geo';
 import { logger } from '../utils/logger';
 import { buildCertificatePdfBlob } from '../utils/pdfCertificate';
@@ -1001,10 +1003,26 @@ export function BloodLinkProvider({ children }) {
       showToast('Session Expired', 'Please sign in again before broadcasting a request.', 'error');
       return null;
     }
-    if (!isValidCoordinates(draftRequest.lat, draftRequest.lng)) {
+    if (isBareHospitalQuery(draftRequest.hospitalName)) {
       showToast(
-        'Hospital Location Required',
-        'Select a verified hospital from Map Search or pin the hospital coordinates first. Your personal location is never substituted.',
+        'Specific Hospital Required',
+        'Enter the exact Indian hospital name (not just "hospital").',
+        'error'
+      );
+      return null;
+    }
+    if (!isWithinIndia(draftRequest.lat, draftRequest.lng)) {
+      showToast(
+        'Indian Hospital Location Required',
+        'Select a verified hospital on the India map (or tap directly on the hospital building). World/default locations are not accepted.',
+        'error'
+      );
+      return null;
+    }
+    if (!String(draftRequest.hospitalAddress || '').trim() || !String(draftRequest.city || '').trim()) {
+      showToast(
+        'Full Hospital Address Required',
+        'Provide the complete hospital address and city before broadcasting.',
         'error'
       );
       return null;

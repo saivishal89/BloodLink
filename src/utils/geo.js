@@ -4,6 +4,15 @@
 
 export const DEFAULT_EMERGENCY_RADIUS_KM = 100;
 
+export const INDIA_BOUNDS = {
+  south: 6.46,
+  west: 68.1,
+  north: 37.1,
+  east: 97.42,
+};
+
+export const INDIA_CENTER = { lat: 20.5937, lng: 78.9629 };
+
 const GEOHASH_BASE32 = '0123456789bcdefghjkmnpqrstuvwxyz';
 
 export function isValidCoordinates(lat, lng) {
@@ -18,6 +27,37 @@ export function isValidCoordinates(lat, lng) {
     lng <= 180 &&
     !(lat === 0 && lng === 0)
   );
+}
+
+export function isWithinIndia(lat, lng) {
+  return (
+    isValidCoordinates(lat, lng) &&
+    lat >= INDIA_BOUNDS.south &&
+    lat <= INDIA_BOUNDS.north &&
+    lng >= INDIA_BOUNDS.west &&
+    lng <= INDIA_BOUNDS.east
+  );
+}
+
+/**
+ * Rejects bare generic words like "hospital", "clinic", "medical" so we never
+ * invent or pick a random default hospital location.
+ */
+export function isBareHospitalQuery(rawQuery) {
+  const cleaned = String(rawQuery || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (cleaned.length < 3) return true;
+  const genericOnly = cleaned
+    .replace(
+      /\b(hospital|hospitals|hosp|clinic|clinics|medical|centre|center|blood|bank|care|super|speciality|specialty|multispeciality|multispecialty|nursing|home|india|near|me|nearby)\b/g,
+      ' '
+    )
+    .replace(/\s+/g, ' ')
+    .trim();
+  return genericOnly.length < 2;
 }
 
 /**
@@ -244,67 +284,225 @@ export function normalizeHospitalAddress(name, displayName) {
   return uniqueParts.join(', ') || normalizeSegment(displayName);
 }
 
-/**
- * Searches real places/hospitals worldwide using OpenStreetMap Nominatim,
- * returning deduplicated normalized results.
- */
-export async function searchPlacesNominatim(queryText) {
-  const q = String(queryText || '').trim();
-  if (q.length < 3) return [];
-  const url = `https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&limit=10&q=${encodeURIComponent(
-    q
-  )}`;
-  const res = await fetch(url, {
-    headers: { Accept: 'application/json' },
-  });
-  if (!res.ok) {
-    throw new Error(`Map search failed (${res.status}).`);
+function isHealthcarePlace(row) {
+  const blob = `${row.osm_key || ''} ${row.osm_value || ''} ${row.class || ''} ${row.type || ''} ${
+    row.name || ''
+  } ${row.displayName || ''}`.toLowerCase();
+  return /\b(hospital|clinic|doctors|healthcare|nursing_home|blood_bank|medical|nursing|health|infirmary|institute of medical|aiims|kims|nims|apollo|yashoda|care|fortis|max|manipal|rainbow|medanta|narayana|aster)\b/.test(
+    blob
+  );
+}
+
+function scoreIndiaHospitalResult(item, rawQuery) {
+  const q = rawQuery.toLowerCase().trim();
+  const qTokens = q
+    .replace(/\b(hospital|hospitals|india)\b/g, ' ')
+    .split(/\s+/)
+    .filter((t) => t.length >= 2);
+  const nameLower = String(item.name || '').toLowerCase();
+  const addrLower = String(item.address || '').toLowerCase();
+  let score = 0;
+  if (item.isHealthcare) score += 50;
+  if (nameLower.includes(q)) score += 30;
+  for (const tok of qTokens) {
+    if (nameLower.includes(tok)) score += 12;
+    else if (addrLower.includes(tok)) score += 5;
   }
+  if (item.city) score += 4;
+  if (item.address && item.address !== item.name) score += 4;
+  return score;
+}
+
+async function fetchNominatimIndia(queryText) {
+  const viewbox = `${INDIA_BOUNDS.west},${INDIA_BOUNDS.north},${INDIA_BOUNDS.east},${INDIA_BOUNDS.south}`;
+  const url = `https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&countrycodes=in&viewbox=${viewbox}&bounded=1&limit=15&q=${encodeURIComponent(
+    queryText
+  )}`;
+  const res = await fetch(url, { headers: { Accept: 'application/json' } });
+  if (!res.ok) return [];
   const rows = await res.json();
   if (!Array.isArray(rows)) return [];
 
-  const seenIds = new Set();
-  const seenLocations = new Set();
-  const results = [];
-
+  const out = [];
   for (const row of rows) {
     const lat = Number(Number(row.lat).toFixed(5));
     const lng = Number(Number(row.lon).toFixed(5));
-    if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
-
-    const stableId =
-      row.osm_type && row.osm_id
-        ? `${row.osm_type}:${row.osm_id}`
-        : String(row.place_id);
-    if (seenIds.has(stableId)) continue;
+    if (!isWithinIndia(lat, lng)) continue;
 
     const addr = row.address || {};
-    const city =
-      addr.city || addr.town || addr.village || addr.state_district || addr.state || '';
+    const countryCode = String(addr.country_code || '').toLowerCase();
+    if (countryCode && countryCode !== 'in') continue;
+
+    const city = normalizeSegment(
+      addr.city || addr.town || addr.village || addr.suburb || addr.state_district || addr.county || addr.state || ''
+    );
     const shortName =
       normalizeSegment(row.name) ||
       normalizeSegment(String(row.display_name || '').split(',')[0]) ||
-      q;
+      '';
     const cleanAddress = normalizeHospitalAddress(shortName, row.display_name);
+    if (!shortName || (!cleanAddress && !city)) continue;
 
-    // Deduplicate same hospital returned as multiple OSM nodes/ways near identical coords
-    const locKey = `${shortName.toLowerCase()}|${city.toLowerCase()}|${lat.toFixed(3)}|${lng.toFixed(3)}`;
-    if (seenLocations.has(locKey)) continue;
-
-    seenIds.add(stableId);
-    seenLocations.add(locKey);
-    results.push({
-      id: stableId,
+    out.push({
+      id:
+        row.osm_type && row.osm_id
+          ? `${row.osm_type}:${row.osm_id}`
+          : `nom:${row.place_id}`,
       name: shortName,
       address: cleanAddress,
       displayName: cleanAddress,
-      city: normalizeSegment(city),
+      city,
       lat,
       lng,
+      isHealthcare: isHealthcarePlace({
+        class: row.class,
+        type: row.type,
+        name: shortName,
+        displayName: cleanAddress,
+      }),
     });
+  }
+  return out;
+}
 
-    if (results.length >= 6) break;
+async function fetchPhotonIndia(queryText) {
+  const bbox = `${INDIA_BOUNDS.west},${INDIA_BOUNDS.south},${INDIA_BOUNDS.east},${INDIA_BOUNDS.north}`;
+  const url = `https://photon.komoot.io/api/?q=${encodeURIComponent(
+    queryText
+  )}&limit=15&lat=${INDIA_CENTER.lat}&lon=${INDIA_CENTER.lng}&bbox=${bbox}`;
+  const res = await fetch(url, { headers: { Accept: 'application/json' } });
+  if (!res.ok) return [];
+  const data = await res.json();
+  const features = Array.isArray(data?.features) ? data.features : [];
+
+  const out = [];
+  for (const feat of features) {
+    const coords = feat?.geometry?.coordinates;
+    if (!Array.isArray(coords) || coords.length < 2) continue;
+    const lng = Number(Number(coords[0]).toFixed(5));
+    const lat = Number(Number(coords[1]).toFixed(5));
+    if (!isWithinIndia(lat, lng)) continue;
+
+    const p = feat.properties || {};
+    const cc = String(p.countrycode || '').toUpperCase();
+    if (cc && cc !== 'IN') continue;
+
+    const name = normalizeSegment(p.name || p.street || '');
+    const city = normalizeSegment(p.city || p.town || p.district || p.county || p.state || '');
+    const addrParts = [p.housenumber, p.street, p.locality, p.district, p.city, p.state, p.postcode]
+      .map(normalizeSegment)
+      .filter(Boolean);
+    const rawAddr = addrParts.join(', ');
+    const cleanAddress = normalizeHospitalAddress(name, rawAddr || city);
+    if (!name || (!cleanAddress && !city)) continue;
+
+    out.push({
+      id: p.osm_type && p.osm_id ? `${p.osm_type}:${p.osm_id}` : `pho:${lat}_${lng}`,
+      name,
+      address: cleanAddress,
+      displayName: cleanAddress,
+      city,
+      lat,
+      lng,
+      isHealthcare: isHealthcarePlace({
+        osm_key: p.osm_key,
+        osm_value: p.osm_value,
+        name,
+        displayName: cleanAddress,
+      }),
+    });
+  }
+  return out;
+}
+
+/**
+ * Searches real Indian hospitals & healthcare locations using both
+ * OpenStreetMap Nominatim (countrycodes=in) and Photon (bbox=India).
+ * Strictly excludes non-India results and bare/default locations.
+ */
+export async function searchPlacesNominatim(queryText) {
+  const q = normalizeSegment(queryText);
+  if (isBareHospitalQuery(q)) return [];
+
+  const hasHospitalWord = /\b(hospital|clinic|medical|blood|nursing|health)\b/i.test(q);
+  const queries = hasHospitalWord ? [q] : [`${q} hospital`, q];
+
+  const settled = await Promise.allSettled(
+    queries.flatMap((variant) => [
+      fetchNominatimIndia(variant),
+      fetchPhotonIndia(variant),
+    ])
+  );
+
+  const combined = [];
+  for (const s of settled) {
+    if (s.status === 'fulfilled' && Array.isArray(s.value)) {
+      combined.push(...s.value);
+    }
   }
 
-  return results;
+  const seenIds = new Set();
+  const seenLocations = new Set();
+  const deduped = [];
+
+  for (const item of combined) {
+    if (!isWithinIndia(item.lat, item.lng)) continue;
+    if (seenIds.has(item.id)) continue;
+    const locKey = `${item.name.toLowerCase()}|${item.city.toLowerCase()}|${item.lat.toFixed(
+      3
+    )}|${item.lng.toFixed(3)}`;
+    if (seenLocations.has(locKey)) continue;
+
+    seenIds.add(item.id);
+    seenLocations.add(locKey);
+    deduped.push({
+      ...item,
+      _score: scoreIndiaHospitalResult(item, q),
+    });
+  }
+
+  deduped.sort((a, b) => b._score - a._score);
+  return deduped.slice(0, 12).map(({ _score, isHealthcare, ...clean }) => clean);
+}
+
+/**
+ * Reverse-geocodes an Indian lat/lng pin to a real street address & city
+ * (never returns a bare/default location outside India).
+ */
+export async function reverseGeocodeIndia(lat, lng) {
+  if (!isWithinIndia(lat, lng)) {
+    throw new Error('Selected location is outside India. BloodLink supports Indian hospitals only.');
+  }
+  const url = `https://nominatim.openstreetmap.org/reverse?format=json&addressdetails=1&zoom=18&lat=${encodeURIComponent(
+    lat
+  )}&lon=${encodeURIComponent(lng)}`;
+  const res = await fetch(url, { headers: { Accept: 'application/json' } });
+  if (!res.ok) {
+    throw new Error('Unable to resolve address for this map pin.');
+  }
+  const row = await res.json();
+  const addr = row?.address || {};
+  const countryCode = String(addr.country_code || '').toLowerCase();
+  if (countryCode && countryCode !== 'in') {
+    throw new Error('Selected location is outside India. BloodLink supports Indian hospitals only.');
+  }
+
+  const rawName = normalizeSegment(
+    row?.name || addr.amenity || addr.hospital || addr.building || ''
+  );
+  const city = normalizeSegment(
+    addr.city || addr.town || addr.village || addr.suburb || addr.state_district || addr.state || ''
+  );
+  const formatted = normalizeHospitalAddress(rawName, row?.display_name || '');
+  return {
+    placeId:
+      row?.osm_type && row?.osm_id
+        ? `${row.osm_type}:${row.osm_id}`
+        : `pin:${lat.toFixed(5)},${lng.toFixed(5)}`,
+    hospitalName: rawName,
+    hospitalAddress: formatted,
+    city,
+    lat: Number(lat.toFixed(5)),
+    lng: Number(lng.toFixed(5)),
+  };
 }

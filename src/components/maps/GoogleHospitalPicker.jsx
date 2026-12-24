@@ -11,8 +11,13 @@ import {
   buildGoogleMapsDirectionsUrl,
   buildOsmEmbedUrl,
   getBrowserLocation,
+  INDIA_BOUNDS,
+  INDIA_CENTER,
+  isBareHospitalQuery,
   isValidCoordinates,
+  isWithinIndia,
   normalizeHospitalAddress,
+  reverseGeocodeIndia,
   searchPlacesNominatim,
 } from '../../utils/geo';
 import {
@@ -42,7 +47,7 @@ function dedupePlaces(rows) {
   const seenLoc = new Set();
   const out = [];
   for (const p of rows) {
-    if (!p || !isValidCoordinates(p.lat, p.lng)) continue;
+    if (!p || !isWithinIndia(p.lat, p.lng)) continue;
     const pid = String(p.id || '').trim();
     if (pid && seenIds.has(pid)) continue;
     const locKey = `${String(p.name || '').toLowerCase()}|${Number(p.lat).toFixed(3)}|${Number(
@@ -57,9 +62,11 @@ function dedupePlaces(rows) {
 }
 
 /**
- * Real Google Maps + Google Places hospital picker.
- * Falls back transparently to OpenStreetMap Nominatim only when VITE_GOOGLE_MAPS_API_KEY is unset.
- * Never hardcodes branches and never appends multiple results; selects exactly one hospital object.
+ * India-only Hospital Picker (Google Maps/Places when active, otherwise free
+ * interactive Leaflet + OpenStreetMap Nominatim + Photon).
+ * - Strictly restricted to India bounds (no world map).
+ * - Rejects bare "hospital"-only input and never invents a default location.
+ * - Supports tapping directly on the India map to drop & reverse-geocode a pin.
  */
 export function GoogleHospitalPicker({
   initialQuery = '',
@@ -89,6 +96,52 @@ export function GoogleHospitalPicker({
   const [leafletReady, setLeafletReady] = useState(false);
   const [mapsError, setMapsError] = useState('');
   const [searchError, setSearchError] = useState('');
+  const [pinLoading, setPinLoading] = useState(false);
+
+  const pinExactIndiaCoords = useCallback(
+    async (lat, lng, sourceLabel = 'map') => {
+      if (!isWithinIndia(lat, lng)) {
+        setSearchError(
+          'Only hospital locations within India are supported. Please pick a location inside India.'
+        );
+        return;
+      }
+      setPinLoading(true);
+      setSearchError('');
+      try {
+        const resolved = await reverseGeocodeIndia(lat, lng);
+        const merged = {
+          placeId: resolved.placeId || `${sourceLabel}:${lat.toFixed(5)},${lng.toFixed(5)}`,
+          hospitalName: resolved.hospitalName || selectedHospital?.hospitalName || '',
+          hospitalAddress: resolved.hospitalAddress || '',
+          city: resolved.city || '',
+          lat: resolved.lat,
+          lng: resolved.lng,
+        };
+        if (!merged.hospitalAddress && !merged.city) {
+          setSearchError(
+            'Could not find a verified street address for that spot. Please zoom in and pin directly on the hospital building.'
+          );
+          return;
+        }
+        onSelectHospital(merged);
+        onClearError?.();
+        if (merged.hospitalName) setQuery(merged.hospitalName);
+      } catch (err) {
+        setSearchError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to resolve the exact Indian address for this pin.'
+        );
+      } finally {
+        setPinLoading(false);
+      }
+    },
+    [onSelectHospital, onClearError, selectedHospital?.hospitalName]
+  );
+
+  const pinExactIndiaCoordsRef = useRef(pinExactIndiaCoords);
+  pinExactIndiaCoordsRef.current = pinExactIndiaCoords;
 
   useEffect(() => {
     if (!useGoogleMaps) return undefined;
@@ -118,21 +171,33 @@ export function GoogleHospitalPicker({
       .then((gmaps) => {
         if (cancelled || !mapContainerRef.current) return;
         const center =
-          selectedHospital && isValidCoordinates(selectedHospital.lat, selectedHospital.lng)
+          selectedHospital && isWithinIndia(selectedHospital.lat, selectedHospital.lng)
             ? { lat: selectedHospital.lat, lng: selectedHospital.lng }
-            : { lat: 20.5937, lng: 78.9629 };
+            : INDIA_CENTER;
         const zoom =
-          selectedHospital && isValidCoordinates(selectedHospital.lat, selectedHospital.lng)
+          selectedHospital && isWithinIndia(selectedHospital.lat, selectedHospital.lng)
             ? 15
             : 5;
 
         const map = new gmaps.Map(mapContainerRef.current, {
           center,
           zoom,
+          minZoom: 4,
+          restriction: {
+            latLngBounds: INDIA_BOUNDS,
+            strictBounds: true,
+          },
           mapTypeControl: false,
           streetViewControl: false,
           fullscreenControl: true,
           zoomControl: true,
+        });
+        map.addListener('click', (e) => {
+          const lat = e?.latLng?.lat?.();
+          const lng = e?.latLng?.lng?.();
+          if (typeof lat === 'number' && typeof lng === 'number') {
+            pinExactIndiaCoordsRef.current(lat, lng, 'gmap');
+          }
         });
         mapInstanceRef.current = map;
         infoWindowRef.current = new gmaps.InfoWindow();
@@ -165,21 +230,36 @@ export function GoogleHospitalPicker({
       .then((L) => {
         if (cancelled || !leafletContainerRef.current || leafletMapRef.current) return;
         const center =
-          selectedHospital && isValidCoordinates(selectedHospital.lat, selectedHospital.lng)
+          selectedHospital && isWithinIndia(selectedHospital.lat, selectedHospital.lng)
             ? [selectedHospital.lat, selectedHospital.lng]
-            : [17.4065, 78.4772];
+            : [INDIA_CENTER.lat, INDIA_CENTER.lng];
         const zoom =
-          selectedHospital && isValidCoordinates(selectedHospital.lat, selectedHospital.lng)
-            ? 14
+          selectedHospital && isWithinIndia(selectedHospital.lat, selectedHospital.lng)
+            ? 15
             : 5;
+        const indiaBounds = L.latLngBounds(
+          [INDIA_BOUNDS.south, INDIA_BOUNDS.west],
+          [INDIA_BOUNDS.north, INDIA_BOUNDS.east]
+        );
         const map = L.map(leafletContainerRef.current, {
           zoomControl: true,
-          scrollWheelZoom: false,
+          scrollWheelZoom: true,
+          minZoom: 4,
+          maxBounds: indiaBounds,
+          maxBoundsViscosity: 1.0,
         }).setView(center, zoom);
         L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-          attribution: '&copy; OpenStreetMap',
+          attribution: '&copy; OpenStreetMap (India)',
           maxZoom: 19,
+          noWrap: true,
         }).addTo(map);
+        map.on('click', (e) => {
+          const lat = e?.latlng?.lat;
+          const lng = e?.latlng?.lng;
+          if (typeof lat === 'number' && typeof lng === 'number') {
+            pinExactIndiaCoordsRef.current(lat, lng, 'osm');
+          }
+        });
         leafletMapRef.current = map;
         setLeafletReady(true);
       })
@@ -205,12 +285,25 @@ export function GoogleHospitalPicker({
 
   const choosePlace = useCallback(
     (place) => {
-      if (!place || !isValidCoordinates(place.lat, place.lng)) return;
+      if (!place || !isWithinIndia(place.lat, place.lng)) {
+        setSearchError(
+          'Only hospital locations within India are supported. Select an Indian hospital branch.'
+        );
+        return;
+      }
+      const cleanAddr = place.address || normalizeHospitalAddress(place.name, place.displayName);
+      const cleanCity = place.city || '';
+      if (!cleanAddr && !cleanCity) {
+        setSearchError(
+          'This result does not include a full address. Select a specific branch or tap directly on the hospital on the map.'
+        );
+        return;
+      }
       const normalized = {
         placeId: place.id,
         hospitalName: place.name,
-        hospitalAddress: place.address || normalizeHospitalAddress(place.name, place.displayName),
-        city: place.city || '',
+        hospitalAddress: cleanAddr,
+        city: cleanCity,
         lat: Number(place.lat.toFixed(5)),
         lng: Number(place.lng.toFixed(5)),
       };
@@ -382,8 +475,11 @@ export function GoogleHospitalPicker({
   const runSearch = useCallback(
     async (rawQuery) => {
       const q = String(rawQuery ?? query).trim();
-      if (q.length < 2) {
-        setSearchError('Enter at least 2 characters to search hospitals.');
+      if (isBareHospitalQuery(q)) {
+        setSearchError(
+          'Enter a specific Indian hospital name and area/city (e.g., "Yashoda Malakpet" or "Gandhi Hospital Hyderabad"). Generic "hospital" alone is not accepted.'
+        );
+        setResults([]);
         return;
       }
       if (searching) return;
@@ -392,13 +488,19 @@ export function GoogleHospitalPicker({
       setResults([]);
 
       try {
-        // Real Google Places Text Search (returns all matching branches — zero hardcoding)
+        // Real Google Places Text Search (strictly restricted to India)
         if (useGoogleMaps && mapsReady && placesServiceRef.current && window.google?.maps) {
           const service = placesServiceRef.current;
           const placesStatus = window.google.maps.places.PlacesServiceStatus;
-          const formattedQuery = /hospital|clinic|medical|blood/i.test(q)
-            ? q
-            : `${q} hospital`;
+          const gmaps = window.google.maps;
+          const indiaLatLngBounds = new gmaps.LatLngBounds(
+            { lat: INDIA_BOUNDS.south, lng: INDIA_BOUNDS.west },
+            { lat: INDIA_BOUNDS.north, lng: INDIA_BOUNDS.east }
+          );
+          const withHospital = /hospital|clinic|medical|blood/i.test(q) ? q : `${q} hospital`;
+          const formattedQuery = /\bindia\b/i.test(withHospital)
+            ? withHospital
+            : `${withHospital}, India`;
 
           try {
             const found = await new Promise((resolve, reject) => {
@@ -407,7 +509,12 @@ export function GoogleHospitalPicker({
                 6000
               );
               service.textSearch(
-                { query: formattedQuery, type: 'hospital' },
+                {
+                  query: formattedQuery,
+                  bounds: indiaLatLngBounds,
+                  region: 'IN',
+                  type: 'hospital',
+                },
                 (items, status) => {
                   clearTimeout(timer);
                   if (status === placesStatus.OK && Array.isArray(items)) {
@@ -438,11 +545,10 @@ export function GoogleHospitalPicker({
               })
             );
 
-            setResults(normalizedList);
-            if (normalizedList.length === 0) {
-              setSearchError('No matching hospitals found on Google Places. Try adding the city name.');
+            if (normalizedList.length > 0) {
+              setResults(normalizedList);
+              return;
             }
-            return;
           } catch (placesErr) {
             const msg = placesErr instanceof Error ? placesErr.message : String(placesErr || '');
             console.warn('[BloodLink Maps] Places search failed; falling back to OpenStreetMap:', msg);
@@ -450,22 +556,19 @@ export function GoogleHospitalPicker({
               setGmapsFailed(true);
               setMapsReady(false);
               setMapsError(
-                'Google Maps is unavailable right now — switched automatically to interactive OpenStreetMap.'
+                'Google Maps is unavailable right now — switched automatically to interactive India OpenStreetMap.'
               );
             }
           }
         }
 
-        // Free OpenStreetMap Nominatim search when Google Maps key is unset or unavailable
-        const osmQuery = /hospital|clinic|medical|blood/i.test(q) ? q : `${q} hospital`;
-        const [hospitalRows, exactRows] = await Promise.all([
-          searchPlacesNominatim(osmQuery).catch(() => []),
-          osmQuery !== q ? searchPlacesNominatim(q).catch(() => []) : Promise.resolve([]),
-        ]);
-        const osmResults = dedupePlaces([...hospitalRows, ...exactRows]);
-        setResults(osmResults);
-        if (osmResults.length === 0) {
-          setSearchError('No matching hospitals found. Try adding the city or area name.');
+        // Dual-source free India-only hospital search (Nominatim + Photon)
+        const indiaResults = dedupePlaces(await searchPlacesNominatim(q));
+        setResults(indiaResults);
+        if (indiaResults.length === 0) {
+          setSearchError(
+            'No matching Indian hospital found. Add the area/city name (e.g., "Apollo Jubilee Hills"), or tap directly on the hospital inside the India map.'
+          );
         }
       } catch (err) {
         setSearchError(
@@ -491,15 +594,7 @@ export function GoogleHospitalPicker({
   const handleUseCurrentGps = async () => {
     try {
       const coords = await getBrowserLocation();
-      onSelectHospital({
-        placeId: `gps:${coords.lat},${coords.lng}`,
-        hospitalName: selectedHospital?.hospitalName || '',
-        hospitalAddress: selectedHospital?.hospitalAddress || '',
-        city: selectedHospital?.city || '',
-        lat: coords.lat,
-        lng: coords.lng,
-      });
-      setSearchError('');
+      await pinExactIndiaCoords(coords.lat, coords.lng, 'gps');
     } catch (err) {
       setSearchError(
         err instanceof Error ? err.message : 'Unable to read current GPS coordinates.'
@@ -508,7 +603,7 @@ export function GoogleHospitalPicker({
   };
 
   const hasSelectedCoords =
-    selectedHospital && isValidCoordinates(selectedHospital.lat, selectedHospital.lng);
+    selectedHospital && isWithinIndia(selectedHospital.lat, selectedHospital.lng);
   const osmPreview =
     !useGoogleMaps && hasSelectedCoords
       ? buildOsmEmbedUrl(selectedHospital.lat, selectedHospital.lng, 0.015)
@@ -519,29 +614,28 @@ export function GoogleHospitalPicker({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-xs font-bold text-[#172033] flex items-center gap-1.5">
           <MapPin className="w-4 h-4 text-[#D92332]" />
-          Hospital Search &amp; Map Pin
+          Indian Hospital Search &amp; Map Pin
         </span>
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={handleUseCurrentGps}
-            className="px-2.5 py-1 rounded-lg bg-white border border-gray-200 text-[11px] font-bold text-[#172033] inline-flex items-center gap-1"
+            disabled={pinLoading}
+            className="px-2.5 py-1 rounded-lg bg-white border border-gray-200 text-[11px] font-bold text-[#172033] inline-flex items-center gap-1 disabled:opacity-60"
             title="Use only if you are physically at the hospital"
           >
             <LocateFixed className="w-3 h-3 text-[#D92332]" />
-            At Hospital (GPS)
+            {pinLoading ? 'Locating...' : 'At Hospital (GPS)'}
           </button>
       <StatusBadge
             label={
               useGoogleMaps
                 ? mapsReady
-                  ? 'Google Maps Live'
-                  : 'Loading Google Maps...'
-                : gmapsFailed
-                  ? 'OpenStreetMap Active'
-                  : 'Live Interactive Map (Free)'
+                  ? 'India Google Maps'
+                  : 'Loading India Map...'
+                : 'India Map (OSM + Photon)'
             }
-            tone={useGoogleMaps ? (mapsReady ? 'green' : 'amber') : gmapsFailed ? 'amber' : 'green'}
+            tone={useGoogleMaps ? (mapsReady ? 'green' : 'amber') : 'green'}
           />
         </div>
       </div>
@@ -558,7 +652,7 @@ export function GoogleHospitalPicker({
           <div className="flex items-stretch gap-2 w-full min-w-0">
             <input
               type="text"
-              placeholder='Search hospital (e.g., "Yashoda")'
+              placeholder='Hospital + city (e.g., "Yashoda Malakpet")'
               value={query}
               onChange={(e) => {
                 setQuery(e.target.value);
@@ -656,24 +750,29 @@ export function GoogleHospitalPicker({
           )}
         </div>
 
-        {/* Interactive Google Map OR Free Zero-Key Multi-Marker Leaflet Map */}
-        <div className="rounded-xl overflow-hidden border border-gray-200 bg-white min-h-[260px] relative z-0">
-          {useGoogleMaps ? (
-            <div ref={mapContainerRef} className="w-full h-full min-h-[260px]" />
-          ) : (
-            <div
-              ref={leafletContainerRef}
-              className="w-full h-full min-h-[260px] bg-slate-100"
-            />
-          )}
-          {!useGoogleMaps && !leafletReady && osmPreview && (
-            <iframe
-              title="Selected hospital map pin"
-              src={osmPreview}
-              className="absolute inset-0 w-full h-full border-0"
-              loading="lazy"
-            />
-          )}
+        {/* Interactive India-only Map (Google Maps or Leaflet OSM) */}
+        <div className="space-y-1.5">
+          <div className="rounded-xl overflow-hidden border border-gray-200 bg-white min-h-[260px] relative z-0">
+            {useGoogleMaps ? (
+              <div ref={mapContainerRef} className="w-full h-full min-h-[260px]" />
+            ) : (
+              <div
+                ref={leafletContainerRef}
+                className="w-full h-full min-h-[260px] bg-slate-100"
+              />
+            )}
+            {!useGoogleMaps && !leafletReady && osmPreview && (
+              <iframe
+                title="Selected Indian hospital map pin"
+                src={osmPreview}
+                className="absolute inset-0 w-full h-full border-0"
+                loading="lazy"
+              />
+            )}
+          </div>
+          <p className="text-[10px] text-slate-500">
+            India map only · Tap directly on the hospital building on the map if a local hospital doesn&apos;t appear in search.
+          </p>
         </div>
       </div>
     </div>
