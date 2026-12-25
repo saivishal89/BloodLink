@@ -1001,6 +1001,96 @@ export function BloodLinkProvider({ children }) {
     }
   };
 
+  const sendTestPhonePush = async () => {
+    if (!liveMode || !firebaseUser?.uid || !db) {
+      return { ok: false, step: 'auth', message: 'Sign in with Firebase first to test phone push.' };
+    }
+    const perm = await requestBrowserAlertPermission();
+    setNotificationPermission(perm);
+    if (perm !== 'granted') {
+      return {
+        ok: false,
+        step: 'permission',
+        message:
+          perm === 'denied'
+            ? 'Notification permission is BLOCKED in phone/browser settings. Allow it and retry.'
+            : perm === 'unsupported'
+              ? 'This app wrapper (e.g. Median.co APK) does not support Web Push notifications. Use Chrome or our Capacitor APK.'
+              : 'Notification permission was not granted.',
+      };
+    }
+
+    const fcmRes = await registerFcmDeviceToken(firebaseUser.uid);
+    setFcmStatus(fcmRes.status);
+    if (!fcmRes.ok) {
+      return {
+        ok: false,
+        step: 'token',
+        status: fcmRes.status,
+        message:
+          fcmRes.status === 'missing_vapid_key'
+            ? 'VITE_FIREBASE_VAPID_KEY is missing in this build.'
+            : `FCM token registration failed (${fcmRes.status}): ${fcmRes.error || 'Unknown error'}`,
+      };
+    }
+    if (fcmRes.token) fcmTokenRef.current = fcmRes.token;
+
+    const notifId = `not_test_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const nowIso = new Date().toISOString();
+    try {
+      await setDoc(doc(db, 'notifications', notifId), {
+        id: notifId,
+        eventType: 'test_push',
+        senderId: firebaseUser.uid,
+        recipientUserId: firebaseUser.uid,
+        category: 'General announcements',
+        title: 'BloodLink Test Push',
+        message: 'If you see this in your phone notification bar, real push is working!',
+        requestId: null,
+        donationId: null,
+        targetScreen: 'settings',
+        deliveryStatus: 'pending_push',
+        isRead: true,
+        createdAt: nowIso,
+      });
+    } catch (err) {
+      return {
+        ok: false,
+        step: 'firestore',
+        message: `Firestore write failed: ${err instanceof Error ? err.message : 'Unknown error'}`,
+      };
+    }
+
+    const dispatchRes = await dispatchPushNotification({
+      type: 'notification',
+      notificationId: notifId,
+    });
+    if (dispatchRes?.ok && dispatchRes.status === 'sent') {
+      playBloodLinkAlertSound({ urgent: true, force: true });
+      return {
+        ok: true,
+        step: 'done',
+        status: dispatchRes.status,
+        message: `FCM push delivered! (${dispatchRes.successCount ?? 1} device(s)). Check your notification bar.`,
+      };
+    }
+
+    return {
+      ok: false,
+      step: 'dispatch',
+      status: dispatchRes?.status || 'failed',
+      httpStatus: dispatchRes?.httpStatus,
+      message:
+        dispatchRes?.status === 'missing_service_account'
+          ? 'Vercel is missing FIREBASE_SERVICE_ACCOUNT_JSON secret. Add the new Service Account key in Vercel & redeploy.'
+          : dispatchRes?.status === 'non_json_response'
+            ? `Backend API returned HTML instead of JSON (HTTP ${dispatchRes?.httpStatus || '?'}). Latest Vercel deploy may have failed.`
+            : dispatchRes?.error
+              ? `Push API error (${dispatchRes.status || dispatchRes.httpStatus || 'err'}): ${dispatchRes.error}`
+              : `Push dispatch status: ${dispatchRes?.status || 'failed'} (sent: ${dispatchRes?.successCount ?? 0}, failed: ${dispatchRes?.failureCount ?? 0}).`,
+    };
+  };
+
   const publishDraftRequest = async () => {
     if (publishingRef.current) {
       return null;
@@ -2661,6 +2751,7 @@ export function BloodLinkProvider({ children }) {
       isRefreshing,
       refreshAllData,
       enablePhoneAlerts,
+      sendTestPhonePush,
       signUpWithFirebase,
       signInWithFirebase,
       signInGoogleWithFirebase,

@@ -293,24 +293,97 @@ function isHealthcarePlace(row) {
   );
 }
 
+function bigrams(str) {
+  const s = String(str || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (s.length < 2) return new Set();
+  const out = new Set();
+  for (let i = 0; i < s.length - 1; i += 1) {
+    out.add(s.slice(i, i + 2));
+  }
+  return out;
+}
+
+function tokenMatchesFuzzy(token, haystack) {
+  if (!token || !haystack) return false;
+  if (haystack.includes(token)) return true;
+  if (token.length < 4) return false;
+  const tokBigrams = bigrams(token);
+  if (tokBigrams.size === 0) return false;
+  const words = haystack.split(/[^a-z0-9]+/).filter((w) => w.length >= 4);
+  for (const w of words) {
+    if (Math.abs(w.length - token.length) > 3) continue;
+    const wb = bigrams(w);
+    let overlap = 0;
+    for (const bg of tokBigrams) {
+      if (wb.has(bg)) overlap += 1;
+    }
+    const dice = (2 * overlap) / (tokBigrams.size + wb.size);
+    if (dice >= 0.58) return true;
+  }
+  return false;
+}
+
 function scoreIndiaHospitalResult(item, rawQuery) {
   const q = rawQuery.toLowerCase().trim();
   const qTokens = q
-    .replace(/\b(hospital|hospitals|india)\b/g, ' ')
+    .replace(/\b(hospital|hospitals|hosp|clinic|medical|centre|center|india)\b/g, ' ')
     .split(/\s+/)
     .filter((t) => t.length >= 2);
   const nameLower = String(item.name || '').toLowerCase();
   const addrLower = String(item.address || '').toLowerCase();
+  const combined = `${nameLower} ${addrLower}`;
   let score = 0;
   if (item.isHealthcare) score += 50;
-  if (nameLower.includes(q)) score += 30;
+  if (nameLower.includes(q)) score += 35;
+  let matchedAll = qTokens.length > 0;
   for (const tok of qTokens) {
-    if (nameLower.includes(tok)) score += 12;
-    else if (addrLower.includes(tok)) score += 5;
+    if (nameLower.includes(tok)) {
+      score += 18;
+    } else if (addrLower.includes(tok)) {
+      score += 10;
+    } else if (tokenMatchesFuzzy(tok, combined)) {
+      score += 8;
+    } else {
+      matchedAll = false;
+    }
   }
+  if (matchedAll) score += 25;
   if (item.city) score += 4;
   if (item.address && item.address !== item.name) score += 4;
   return score;
+}
+
+function buildSmartQueryVariants(q) {
+  const hasHospitalWord = /\b(hospital|clinic|medical|blood|nursing|health|institute)\b/i.test(q);
+  const primary = hasHospitalWord ? [q] : [`${q} hospital`, q];
+
+  const coreTokens = q
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(
+      /\b(hospital|hospitals|hosp|clinic|clinics|medical|college|institute|sciences|centre|center|blood|bank|super|speciality|specialty|multispeciality|multispecialty|nursing|home|care|india)\b/g,
+      ' '
+    )
+    .split(/\s+/)
+    .filter((t) => t.length >= 2);
+
+  const fallback = [];
+  if (coreTokens.length >= 2) {
+    const first = coreTokens[0];
+    const rest = coreTokens.slice(1).join(' ');
+    fallback.push(`${first} hospital`, `${first} medical`, `${first} institute`);
+    if (rest.length >= 3) fallback.push(rest);
+  } else if (coreTokens.length === 1) {
+    const only = coreTokens[0];
+    fallback.push(`${only} medical`, `${only} institute`, only);
+  }
+
+  const dedupeList = (arr) => Array.from(new Set(arr.map(normalizeSegment).filter((s) => s.length >= 3)));
+  return {
+    primary: dedupeList(primary),
+    fallback: dedupeList(fallback).filter((v) => !primary.includes(v)),
+    coreTokens,
+  };
 }
 
 async function fetchNominatimIndia(queryText) {
@@ -424,21 +497,32 @@ export async function searchPlacesNominatim(queryText) {
   const q = normalizeSegment(queryText);
   if (isBareHospitalQuery(q)) return [];
 
-  const hasHospitalWord = /\b(hospital|clinic|medical|blood|nursing|health)\b/i.test(q);
-  const queries = hasHospitalWord ? [q] : [`${q} hospital`, q];
+  const { primary, fallback, coreTokens } = buildSmartQueryVariants(q);
 
-  const settled = await Promise.allSettled(
-    queries.flatMap((variant) => [
-      fetchNominatimIndia(variant),
-      fetchPhotonIndia(variant),
-    ])
-  );
-
-  const combined = [];
-  for (const s of settled) {
-    if (s.status === 'fulfilled' && Array.isArray(s.value)) {
-      combined.push(...s.value);
+  const runBatch = async (variants) => {
+    const settled = await Promise.allSettled(
+      variants.flatMap((variant) => [
+        fetchNominatimIndia(variant),
+        fetchPhotonIndia(variant),
+      ])
+    );
+    const rows = [];
+    for (const s of settled) {
+      if (s.status === 'fulfilled' && Array.isArray(s.value)) {
+        rows.push(...s.value);
+      }
     }
+    return rows;
+  };
+
+  let combined = await runBatch(primary);
+  const healthcareHits = combined.filter((item) => item.isHealthcare).length;
+
+  // Retry with relaxed brand/medical/institute/locality variants for small Indian hospitals
+  // or minor spelling typos (e.g., "cmr hospital kandlokoya" vs "CMR Institute of Medical Sciences, Kandlakoya")
+  if (healthcareHits < 3 && fallback.length > 0) {
+    const extra = await runBatch(fallback);
+    combined = [...combined, ...extra];
   }
 
   const seenIds = new Set();
@@ -455,9 +539,20 @@ export async function searchPlacesNominatim(queryText) {
 
     seenIds.add(item.id);
     seenLocations.add(locKey);
+    const score = scoreIndiaHospitalResult(item, q);
+    // When we fell back to broad terms, keep only relevant matches (avoid unrelated towns/shops)
+    if (
+      coreTokens.length > 0 &&
+      !item.isHealthcare &&
+      !coreTokens.some((tok) =>
+        tokenMatchesFuzzy(tok, `${item.name} ${item.address}`.toLowerCase())
+      )
+    ) {
+      continue;
+    }
     deduped.push({
       ...item,
-      _score: scoreIndiaHospitalResult(item, q),
+      _score: score,
     });
   }
 

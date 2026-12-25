@@ -330,6 +330,7 @@ export function SettingsView() {
     fcmStatus,
     notificationPermission,
     enablePhoneAlerts,
+    sendTestPhonePush,
     updateCurrentUser,
     detectUserLocation,
     requestAccountDeletion,
@@ -337,6 +338,8 @@ export function SettingsView() {
   } = useBloodLink();
   const pushEnabled = currentUser.notificationsEnabled !== false;
   const [soundEnabled, setSoundEnabled] = useState(() => isAlertSoundEnabled());
+  const [pushTesting, setPushTesting] = useState(false);
+  const [pushDiag, setPushDiag] = useState(null);
 
   return (
     <div className="max-w-2xl mx-auto space-y-5">
@@ -411,15 +414,54 @@ export function SettingsView() {
             Test Sound
           </button>
         </div>
-        {notificationPermission !== 'granted' && notificationPermission !== 'unsupported' && (
-          <button
-            type="button"
-            onClick={enablePhoneAlerts}
-            className="px-4 py-2 rounded-xl bg-[#D92332] text-white text-xs font-bold"
-          >
-            Enable Device Push Notifications
-          </button>
-        )}
+        <div className="pt-2 border-t border-gray-100 space-y-2.5">
+          <div className="flex flex-wrap gap-2">
+            {notificationPermission !== 'unsupported' && (
+              <button
+                type="button"
+                onClick={enablePhoneAlerts}
+                className="px-4 py-2 rounded-xl bg-[#D92332] text-white text-xs font-bold"
+              >
+                {fcmStatus === 'registered'
+                  ? 'Refresh Push Token'
+                  : 'Enable Device Push Notifications'}
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={pushTesting}
+              onClick={async () => {
+                setPushTesting(true);
+                setPushDiag(null);
+                try {
+                  const res = await sendTestPhonePush();
+                  setPushDiag(res);
+                  showToast(
+                    res.ok ? 'Test Push Sent' : 'Test Push Failed',
+                    res.message,
+                    res.ok ? 'success' : 'error'
+                  );
+                } finally {
+                  setPushTesting(false);
+                }
+              }}
+              className="px-4 py-2 rounded-xl border border-gray-200 bg-[#172033] text-white text-xs font-bold disabled:opacity-60"
+            >
+              {pushTesting ? 'Testing Push...' : 'Send Test Phone Notification'}
+            </button>
+          </div>
+          {pushDiag && (
+            <div
+              className={`p-3 rounded-xl border text-xs font-semibold ${
+                pushDiag.ok
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : 'bg-red-50 border-red-200 text-[#D92332]'
+              }`}
+            >
+              {pushDiag.message}
+            </div>
+          )}
+        </div>
       </div>
 
       <div className="border border-gray-200 rounded-2xl bg-white p-6 space-y-4">
