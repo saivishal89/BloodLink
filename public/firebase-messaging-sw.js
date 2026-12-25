@@ -24,6 +24,7 @@ self.addEventListener('push', (event) => {
       body,
       icon: '/icon.svg',
       badge: '/icon.svg',
+      vibrate: [220, 90, 220, 90, 320],
       tag: requestId ? `bloodlink-req-${requestId}` : 'bloodlink-alert',
       renotify: true,
       requireInteraction: true,

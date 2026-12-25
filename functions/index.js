@@ -130,9 +130,13 @@ async function sendFcmToUser(uid, { title, body, data }) {
       },
     },
     webpush: {
+      headers: {
+        Urgency: 'high',
+      },
       notification: {
         icon: '/icon.svg',
         badge: '/icon.svg',
+        vibrate: [220, 90, 220, 90, 320],
         requireInteraction: true,
       },
     },
