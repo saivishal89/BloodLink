@@ -391,7 +391,7 @@ export async function POST(req: NextRequest) {
     }).catch(() => false);
 
     return NextResponse.json(
-      { ok: true, status: fcmRes.status, ...fcmRes },
+      { ok: true, ...fcmRes },
       { status: 200, headers: JSON_HEADERS }
     );
   }
