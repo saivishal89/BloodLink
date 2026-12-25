@@ -47,6 +47,70 @@ jobs:
       - name: Sync Capacitor Android config (points to live Vercel URL)
         run: npx cap sync android
 
+      - name: Generate Android launcher icons from BloodLink logo (public/bloodlink-logo.png)
+        run: |
+          python3 -m pip install --quiet pillow
+          python3 - <<'PY'
+          import os
+          from PIL import Image, ImageDraw
+
+          src = 'public/bloodlink-logo.png'
+          if not os.path.exists(src):
+              print('public/bloodlink-logo.png not found, keeping existing mipmap icons.')
+              raise SystemExit(0)
+
+          img = Image.open(src).convert('RGBA')
+          # Flatten onto pure white canvas in case source has transparency
+          square_side = max(img.size)
+          base = Image.new('RGBA', (square_side, square_side), (255, 255, 255, 255))
+          base.paste(img, ((square_side - img.width) // 2, (square_side - img.height) // 2), img)
+
+          legacy_sizes = {
+              'mipmap-mdpi': 48,
+              'mipmap-hdpi': 72,
+              'mipmap-xhdpi': 96,
+              'mipmap-xxhdpi': 144,
+              'mipmap-xxxhdpi': 192,
+          }
+          fg_sizes = {
+              'mipmap-mdpi': 108,
+              'mipmap-hdpi': 162,
+              'mipmap-xhdpi': 216,
+              'mipmap-xxhdpi': 324,
+              'mipmap-xxxhdpi': 432,
+          }
+
+          for folder, size in legacy_sizes.items():
+              out_dir = os.path.join('android/app/src/main/res', folder)
+              os.makedirs(out_dir, exist_ok=True)
+              pad = int(size * 0.04)
+              inner = max(1, size - 2 * pad)
+              resized = base.resize((inner, inner), Image.Resampling.LANCZOS)
+              sq = Image.new('RGB', (size, size), (255, 255, 255))
+              sq.paste(resized.convert('RGB'), (pad, pad))
+              sq.save(os.path.join(out_dir, 'ic_launcher.png'), 'PNG')
+
+              mask = Image.new('L', (size, size), 0)
+              draw = ImageDraw.Draw(mask)
+              draw.ellipse((0, 0, size - 1, size - 1), fill=255)
+              rnd = Image.new('RGBA', (size, size), (0, 0, 0, 0))
+              rnd.paste(sq.convert('RGBA'), (0, 0), mask)
+              rnd.save(os.path.join(out_dir, 'ic_launcher_round.png'), 'PNG')
+
+          for folder, size in fg_sizes.items():
+              out_dir = os.path.join('android/app/src/main/res', folder)
+              os.makedirs(out_dir, exist_ok=True)
+              # 66% safe zone keeps drop + cross + BloodLink wordmark unclipped in adaptive icons
+              inner = int(size * 0.66)
+              resized = base.resize((inner, inner), Image.Resampling.LANCZOS)
+              fg = Image.new('RGBA', (size, size), (0, 0, 0, 0))
+              offset = (size - inner) // 2
+              fg.paste(resized, (offset, offset), resized)
+              fg.save(os.path.join(out_dir, 'ic_launcher_foreground.png'), 'PNG')
+
+          print('Generated all Android launcher & adaptive foreground icons from', src)
+          PY
+
       - name: Generate custom BloodLink notification alert tone (res/raw/bloodlink_alert.wav)
         run: |
           python3 - <<'PY'
