@@ -31,6 +31,7 @@ import { sanitizePhone, sanitizeText } from '../utils/sanitize';
 import {
   collection,
   db,
+  dispatchPushNotification,
   doc,
   getDoc,
   getDocFromServer,
@@ -716,12 +717,15 @@ export function BloodLinkProvider({ children }) {
     const notifId = `not_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const newNotif = {
       id: notifId,
+      senderId: currentUser.id || '',
       recipientUserId: recipientUserId || 'local',
       category,
       title,
       message,
       requestId: links.requestId || null,
       donationId: links.donationId || null,
+      targetScreen: links.targetScreen || (links.requestId ? 'request-details' : 'notifications'),
+      deliveryStatus: 'pending_push',
       isRead: false,
       createdAt: new Date().toISOString(),
     };
@@ -729,6 +733,12 @@ export function BloodLinkProvider({ children }) {
     if (liveMode && db && recipientUserId) {
       try {
         await setDoc(doc(db, 'notifications', notifId), newNotif);
+        if (recipientUserId !== currentUser.id) {
+          dispatchPushNotification({
+            type: 'notification',
+            notificationId: notifId,
+          }).catch(() => null);
+        }
       } catch (err) {
         logger.error('firestore_notification_write_error', err);
       }
@@ -1216,6 +1226,28 @@ export function BloodLinkProvider({ children }) {
                 }
                 await withTimeout(notifBatch.commit(), 12000, 'Queue notifications');
               }
+
+              // Trigger FREE Vercel FCM HTTP v1 push dispatcher (no Blaze / Cloud Functions required)
+              dispatchPushNotification({
+                type: 'blood_request',
+                requestId: reqId,
+              })
+                .then((pushRes) => {
+                  if (pushRes?.ok && typeof pushRes.pushDeliveredCount === 'number') {
+                    setRequests((prev) =>
+                      prev.map((r) =>
+                        r.id === reqId
+                          ? {
+                              ...r,
+                              pushDeliveredCount: pushRes.pushDeliveredCount,
+                              fcmDispatchStatus: pushRes.status,
+                            }
+                          : r
+                      )
+                    );
+                  }
+                })
+                .catch(() => null);
             }
 
             const finalBroadcastStatus =

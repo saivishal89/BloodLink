@@ -303,6 +303,42 @@ export async function uploadCertificatePdfToStorage(donorId, certId, pdfBlob) {
   }
 }
 
+export async function dispatchPushNotification(payload) {
+  if (!auth?.currentUser || typeof window === 'undefined') {
+    return { ok: false, status: 'signed_out' };
+  }
+  const endpoint =
+    cleanEnv(import.meta.env.VITE_PUSH_DISPATCH_ENDPOINT) || '/api/notifications/dispatch';
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+  try {
+    const idToken = await auth.currentUser.getIdToken();
+    const resp = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    const contentType = resp.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) {
+      return { ok: false, status: 'non_json_response', httpStatus: resp.status };
+    }
+    const data = await resp.json();
+    return { ok: resp.ok && Boolean(data?.ok), httpStatus: resp.status, ...data };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 'network_error',
+      error: err instanceof Error ? err.message : 'Push dispatch request failed.',
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export function triggerDeviceAlert(title, body) {
   if (typeof window === 'undefined' || !('Notification' in window)) return;
   if (Notification.permission !== 'granted') return;
