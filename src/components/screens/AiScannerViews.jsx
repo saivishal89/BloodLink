@@ -693,8 +693,8 @@ export function AiReviewView() {
                 { label: 'Units Required', ok: Number(form.unitsRequired) >= 1 },
                 { label: 'Hospital Name', ok: Boolean(form.hospitalName.trim()) },
                 {
-                  label: 'Verified Map Pin',
-                  ok: isValidCoordinates(form.lat, form.lng),
+                  label: 'Verified India Map Pin',
+                  ok: isWithinIndia(form.lat, form.lng),
                 },
                 { label: 'Contact Phone', ok: Boolean(form.contactNumber.trim()) },
               ].map((item) => (

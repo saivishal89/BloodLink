@@ -380,16 +380,19 @@ export function RequestPublishedView() {
   const { requests, selectedRequestId, navigate } = useBloodLink();
   const req = requests.find((r) => r.id === selectedRequestId) || requests[0];
   const status = req?.broadcastStatus || 'queued';
+  const pushCount = typeof req?.pushDeliveredCount === 'number' ? req.pushDeliveredCount : null;
   const statusText =
     status === 'sending'
-      ? `Sending nearby alerts within ${req?.radiusKm || 100} km...`
+      ? 'Saving and sending alerts to registered BloodLink users...'
       : status === 'sent'
-        ? `Queued in-app alerts for ${req?.notifiedDonorCount ?? 0} compatible donor(s) within ${req?.radiusKm || 100} km (FCM pushes sent by backend Cloud Functions when deployed).`
+        ? pushCount !== null && pushCount > 0
+          ? `Queued alerts for ${req?.notifiedDonorCount ?? 0} user(s) and delivered ${pushCount} phone push notification(s).`
+          : `Queued alerts for ${req?.notifiedDonorCount ?? 0} registered user(s) (matching donors + community share alerts).`
         : status === 'no_eligible_donors'
-          ? `Request is live in Requests! No other compatible donors with GPS within ${req?.radiusKm || 100} km found right now.`
+          ? 'Request is live in Requests! No other registered users found right now.'
           : status === 'failed'
             ? 'Request is saved and live, but background notification queueing encountered an error.'
-            : `Request saved and queued for nearby alerts within ${req?.radiusKm || 100} km.`;
+            : 'Request saved and queued for registered BloodLink users.';
 
   return (
     <div className="max-w-lg mx-auto border border-gray-200 rounded-3xl bg-white p-8 text-center space-y-5">
@@ -478,64 +481,93 @@ export function ActiveRequestsView() {
       </div>
 
       <div className="border border-gray-200 rounded-2xl bg-white divide-y divide-gray-100">
-        {list.map((req) => {
-          const remaining = Math.max(req.unitsRequired - req.unitsArranged, 0);
-          const dist =
-            haversineDistanceKm(currentUser.lat, currentUser.lng, req.lat, req.lng) ?? 3.2;
+        {list.length === 0 ? (
+          <div className="p-8 text-center space-y-2">
+            <p className="text-sm font-bold text-[#172033]">
+              {onlyCompat
+                ? `No compatible (${currentUser.bloodGroup}) requests right now`
+                : 'No active blood requests right now'}
+            </p>
+            <p className="text-xs text-slate-500">
+              {onlyCompat
+                ? 'Switch off the Compatible filter to view and help share all active requests.'
+                : 'Pull down to refresh or create a new emergency request.'}
+            </p>
+          </div>
+        ) : (
+          list.map((req) => {
+            const remaining = Math.max(req.unitsRequired - req.unitsArranged, 0);
+            const dist = haversineDistanceKm(currentUser.lat, currentUser.lng, req.lat, req.lng);
+            const isOwnRequest =
+              Boolean(currentUser.id) &&
+              (req.requestCreatorId === currentUser.id || req.requesterId === currentUser.id);
 
-          return (
-            <div
-              key={req.id}
-              className="p-5 flex flex-col md:flex-row md:items-center justify-between gap-4"
-            >
-              <div className="flex items-start gap-4">
-                <div className="w-12 h-12 rounded-xl bg-[#D92332] text-white font-extrabold flex items-center justify-center shrink-0">
-                  {req.bloodGroup}
-                </div>
-                <div className="space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <UrgencyTag urgency={req.urgency} />
-                    <UnitDots arranged={req.unitsArranged} required={req.unitsRequired} />
-                    <span className="text-xs text-slate-500">{dist} km</span>
+            return (
+              <div
+                key={req.id}
+                className="p-5 flex flex-col md:flex-row md:items-center justify-between gap-4"
+              >
+                <div className="flex items-start gap-4">
+                  <div className="w-12 h-12 rounded-xl bg-[#D92332] text-white font-extrabold flex items-center justify-center shrink-0">
+                    {req.bloodGroup}
                   </div>
-                  <h2 className="text-sm font-extrabold text-[#172033]">
-                    {req.hospitalName || 'Hospital'}
-                  </h2>
-                  <p className="text-xs text-slate-500 break-words">
-                    {req.hospitalAddress || req.city || 'See hospital map'} · Reason:{' '}
-                    {req.reason || 'Urgent requirement'}
-                  </p>
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <UrgencyTag urgency={req.urgency} />
+                      <UnitDots arranged={req.unitsArranged} required={req.unitsRequired} />
+                      {dist !== null && (
+                        <span className="text-xs text-slate-500">{dist} km</span>
+                      )}
+                      {isOwnRequest && <StatusBadge label="Your Request" tone="neutral" />}
+                    </div>
+                    <h2 className="text-sm font-extrabold text-[#172033]">
+                      {req.hospitalName || 'Hospital'}
+                    </h2>
+                    <p className="text-xs text-slate-500 break-words">
+                      {req.hospitalAddress || req.city || 'See hospital map'} · Reason:{' '}
+                      {req.reason || 'Urgent requirement'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 w-full md:w-auto shrink-0">
+                  <button
+                    onClick={() =>
+                      showToast('Share Summary Copied', `${req.bloodGroup} at ${req.hospitalName || 'Hospital'}`, 'info')
+                    }
+                    className="p-2.5 sm:p-2 rounded-xl border border-gray-200 text-slate-600 shrink-0"
+                    title="Share Request"
+                  >
+                    <Share2 className="w-4 h-4" />
+                  </button>
+                  <button
+                    onClick={() => navigate('request-details', { requestId: req.id })}
+                    className="flex-1 md:flex-none px-3.5 py-2.5 sm:py-2 rounded-xl border border-gray-200 text-xs font-bold text-center"
+                  >
+                    View Details
+                  </button>
+                  {isOwnRequest ? (
+                    <button
+                      onClick={() => navigate('requester-tracking', { requestId: req.id })}
+                      className="flex-1 md:flex-none px-4 py-2.5 sm:py-2 rounded-xl bg-[#172033] text-white text-xs font-bold text-center"
+                    >
+                      Track Donors
+                    </button>
+                  ) : (
+                    remaining > 0 && (
+                      <button
+                        onClick={() => navigate('donor-acceptance', { requestId: req.id })}
+                        className="flex-1 md:flex-none px-4 py-2.5 sm:py-2 rounded-xl bg-[#D92332] text-white text-xs font-bold text-center"
+                      >
+                        I Can Donate
+                      </button>
+                    )
+                  )}
                 </div>
               </div>
-
-              <div className="flex items-center gap-2 w-full md:w-auto shrink-0">
-                <button
-                  onClick={() =>
-                    showToast('Share Summary Copied', `${req.bloodGroup} at ${req.hospitalName || 'Hospital'}`, 'info')
-                  }
-                  className="p-2.5 sm:p-2 rounded-xl border border-gray-200 text-slate-600 shrink-0"
-                  title="Share Request"
-                >
-                  <Share2 className="w-4 h-4" />
-                </button>
-                <button
-                  onClick={() => navigate('request-details', { requestId: req.id })}
-                  className="flex-1 md:flex-none px-3.5 py-2.5 sm:py-2 rounded-xl border border-gray-200 text-xs font-bold text-center"
-                >
-                  View Details
-                </button>
-                {remaining > 0 && (
-                  <button
-                    onClick={() => navigate('donor-acceptance', { requestId: req.id })}
-                    className="flex-1 md:flex-none px-4 py-2.5 sm:py-2 rounded-xl bg-[#D92332] text-white text-xs font-bold text-center"
-                  >
-                    I Can Donate
-                  </button>
-                )}
-              </div>
-            </div>
-          );
-        })}
+            );
+          })
+        )}
       </div>
     </div>
   );

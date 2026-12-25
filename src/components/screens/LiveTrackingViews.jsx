@@ -68,9 +68,7 @@ function ZomatoLiveMapCard({
         {/* Top Map Integration & Consent Overlay */}
         <div className="absolute top-3 inset-x-3 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
           <span className="px-3 py-1 rounded-full bg-white/95 shadow text-[11px] font-bold text-[#172033] border border-gray-200">
-            {hasGoogleMapsKey()
-              ? 'Google Maps Connected'
-              : 'Map Preview (Add Google Maps API key for turn-by-turn SDK)'}
+            {hasGoogleMapsKey() ? 'Google Maps Live' : 'Live Hospital Map'}
           </span>
           <span
             className={`px-3 py-1 rounded-full shadow text-[11px] font-bold ${

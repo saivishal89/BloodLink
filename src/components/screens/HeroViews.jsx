@@ -91,53 +91,65 @@ export function HeroProfileView() {
           <h2 className="text-base font-extrabold text-[#172033]">
             Verified Donation History
           </h2>
-          {verifiedDonations.map((d) => (
-            <div
-              key={d.id}
-              className="p-3.5 rounded-xl bg-[#F6F7F9] flex items-center justify-between text-xs"
-            >
-              <div>
-                <p className="font-bold text-[#172033]">{d.hospitalName}</p>
-                <p className="text-slate-500">
-                  {d.donorBloodGroup} · {d.verifiedAt?.slice(0, 10)}
-                </p>
+          {verifiedDonations.length === 0 ? (
+            <p className="text-xs text-slate-500 py-4 text-center">
+              No verified donations yet. Completed and verified donations will appear here.
+            </p>
+          ) : (
+            verifiedDonations.map((d) => (
+              <div
+                key={d.id}
+                className="p-3.5 rounded-xl bg-[#F6F7F9] flex items-center justify-between text-xs"
+              >
+                <div>
+                  <p className="font-bold text-[#172033]">{d.hospitalName}</p>
+                  <p className="text-slate-500">
+                    {d.donorBloodGroup} · {d.verifiedAt?.slice(0, 10)}
+                  </p>
+                </div>
+                <StatusBadge label="Verified" tone="green" />
               </div>
-              <StatusBadge label="Verified" tone="green" />
-            </div>
-          ))}
+            ))
+          )}
         </div>
 
         <div className="border border-gray-200 rounded-2xl bg-white p-5 space-y-3">
           <h2 className="text-base font-extrabold text-[#172033]">
             Hero Certificates
           </h2>
-          {myCerts.map((cert) => (
-            <div
-              key={cert.id}
-              className="p-3.5 rounded-xl bg-[#F6F7F9] flex items-center justify-between gap-2 text-xs"
-            >
-              <div>
-                <p className="font-bold text-[#172033]">{cert.certificateNumber}</p>
-                <p className="text-slate-500">
-                  {cert.hospitalName} · {cert.donationDate}
-                </p>
+          {myCerts.length === 0 ? (
+            <p className="text-xs text-slate-500 py-4 text-center">
+              No certificates issued yet. Certificates are generated after verified donation completion.
+            </p>
+          ) : (
+            myCerts.map((cert) => (
+              <div
+                key={cert.id}
+                className="p-3.5 rounded-xl bg-[#F6F7F9] flex items-center justify-between gap-2 text-xs"
+              >
+                <div>
+                  <p className="font-bold text-[#172033]">{cert.certificateNumber}</p>
+                  <p className="text-slate-500">
+                    {cert.hospitalName} · {cert.donationDate}
+                  </p>
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    onClick={() => navigate('certificate-preview', { certId: cert.id })}
+                    className="px-3 py-1.5 rounded-lg bg-white border border-gray-200 font-bold"
+                  >
+                    Preview
+                  </button>
+                  <button
+                    onClick={() => navigate('certificate-download', { certId: cert.id })}
+                    className="px-3 py-1.5 rounded-lg bg-[#D92332] text-white font-bold"
+                  >
+                    PDF
+                  </button>
+                </div>
               </div>
-              <div className="flex gap-2">
-                <button
-                  onClick={() => navigate('certificate-preview', { certId: cert.id })}
-                  className="px-3 py-1.5 rounded-lg bg-white border border-gray-200 font-bold"
-                >
-                  Preview
-                </button>
-                <button
-                  onClick={() => navigate('certificate-download', { certId: cert.id })}
-                  className="px-3 py-1.5 rounded-lg bg-[#D92332] text-white font-bold"
-                >
-                  PDF
-                </button>
-              </div>
-            </div>
-          ))}
+            ))
+          )}
         </div>
       </div>
     </div>
